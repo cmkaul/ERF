@@ -84,6 +84,7 @@ struct ShocColumnData
     amrex::FArrayBox qv;
     amrex::FArrayBox qc;
     amrex::FArrayBox qi;
+    amrex::FArrayBox nc;
     amrex::FArrayBox qw;
     amrex::FArrayBox tabs;
     amrex::FArrayBox tke;
@@ -132,6 +133,7 @@ struct ShocColumnData
     amrex::FArrayBox qv_base;
     amrex::FArrayBox qc_base;
     amrex::FArrayBox qi_base;
+    amrex::FArrayBox nc_base;
     amrex::FArrayBox u_base;
     amrex::FArrayBox v_base;
     amrex::FArrayBox tke_base_state;
@@ -140,6 +142,7 @@ struct ShocColumnData
     amrex::FArrayBox qv_tend;
     amrex::FArrayBox qc_tend;
     amrex::FArrayBox qi_tend;
+    amrex::FArrayBox nc_tend;
     amrex::FArrayBox u_tend;
     amrex::FArrayBox v_tend;
     amrex::FArrayBox tke_tend;
@@ -147,6 +150,9 @@ struct ShocColumnData
     amrex::FArrayBox surf_lat_flux;
     amrex::FArrayBox surf_tau_u;
     amrex::FArrayBox surf_tau_v;
+
+    bool diffuse_nc = false;
+    bool compute_cond_diag = false;
 };
 
 inline void

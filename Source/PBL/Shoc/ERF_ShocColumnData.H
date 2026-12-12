@@ -27,15 +27,15 @@ inline void
 for_each_shoc_fab (ShocColumnData& col, F&& f)
 {
     for (amrex::FArrayBox* fab : {&col.zt,&col.zi,&col.dz,&col.p_mid,&col.p_int,&col.rho,&col.theta,
-                                  &col.exner,&col.theta_v,&col.thetal,&col.qv,&col.qc,&col.qi,&col.qw,&col.tabs,&col.tke,
+                                  &col.exner,&col.theta_v,&col.thetal,&col.qv,&col.qc,&col.qi,&col.nc,&col.qw,&col.tabs,&col.tke,
                                   &col.u,&col.v,&col.w,&col.host_dse,&col.pblh,&col.obklen,&col.ustar,
                                   &col.shoc_mix,&col.brunt,&col.isotropy,&col.tk,&col.tkh,&col.shear_prod,&col.buoy_prod,&col.diss_tke,&col.wthv_sec,
                                   &col.shoc_cldfrac,&col.shoc_ql,&col.shoc_ql2,&col.wqls_sec,&col.shoc_cond,&col.shoc_evap,
                                   &col.thl_sec,&col.qw_sec,&col.qwthl_sec,&col.wthl_sec,
                                   &col.wqw_sec,&col.uw_sec,&col.vw_sec,&col.wtke_sec,&col.w3,&col.w_sec,
-                                  &col.thetal_base,&col.theta_base,&col.qv_base,&col.qc_base,&col.qi_base,
+                                  &col.thetal_base,&col.theta_base,&col.qv_base,&col.qc_base,&col.qi_base,&col.nc_base,
                                   &col.u_base,&col.v_base,&col.tke_base_state,
-                                  &col.theta_tend,&col.qv_tend,&col.qc_tend,&col.qi_tend,&col.u_tend,&col.v_tend,&col.tke_tend,
+                                  &col.theta_tend,&col.qv_tend,&col.qc_tend,&col.qi_tend,&col.nc_tend,&col.u_tend,&col.v_tend,&col.tke_tend,
                                   &col.surf_sens_flux,&col.surf_lat_flux,&col.surf_tau_u,&col.surf_tau_v}) {
         f(*fab);
     }
@@ -71,7 +71,7 @@ define_shoc_column_data (ShocColumnData& col,
 
     make2(col.zt); make2i(col.zi); make2(col.dz); make2(col.p_mid); make2i(col.p_int);
     make2(col.rho); make2(col.theta); make2(col.exner); make2(col.theta_v); make2(col.thetal);
-    make2(col.qv); make2(col.qc); make2(col.qi); make2(col.qw); make2(col.tabs); make2(col.tke);
+    make2(col.qv); make2(col.qc); make2(col.qi); make2(col.nc); make2(col.qw); make2(col.tabs); make2(col.tke);
     make2(col.u); make2(col.v); make2(col.w); make2(col.host_dse);
     make1(col.pblh); make1(col.obklen); make1(col.ustar);
     make2(col.shoc_mix); make2(col.brunt); make2(col.isotropy); make2(col.tk); make2(col.tkh);
@@ -80,9 +80,9 @@ define_shoc_column_data (ShocColumnData& col,
     make2(col.wqls_sec); make2(col.shoc_cond); make2(col.shoc_evap); make2i(col.thl_sec); make2i(col.qw_sec);
     make2i(col.qwthl_sec); make2i(col.wthl_sec); make2i(col.wqw_sec); make2i(col.uw_sec);
     make2i(col.vw_sec); make2i(col.wtke_sec); make2i(col.w3); make2(col.w_sec);
-    make2(col.thetal_base); make2(col.theta_base); make2(col.qv_base); make2(col.qc_base); make2(col.qi_base);
+    make2(col.thetal_base); make2(col.theta_base); make2(col.qv_base); make2(col.qc_base); make2(col.qi_base); make2(col.nc_base);
     make2(col.u_base); make2(col.v_base); make2(col.tke_base_state);
-    make2(col.theta_tend); make2(col.qv_tend); make2(col.qc_tend); make2(col.qi_tend); make2(col.u_tend);
+    make2(col.theta_tend); make2(col.qv_tend); make2(col.qc_tend); make2(col.qi_tend); make2(col.nc_tend); make2(col.u_tend);
     make2(col.v_tend); make2(col.tke_tend);
     make1(col.surf_sens_flux); make1(col.surf_lat_flux); make1(col.surf_tau_u); make1(col.surf_tau_v);
     make1(col.mf_area);

@@ -2007,6 +2007,19 @@ ERF::post_timestep (int nstep, double time, double dt_lev0)
         }
     }
 
+    if (hoc_diag_cfg.enabled() &&
+        writeNow(time, nstep + 1, hoc_diag_cfg.diag_int, hoc_diag_cfg.diag_per,
+                 dt_lev0, last_hoc_diag_time)) {
+        write_hoc_diagnostics(time);
+        if (hoc_diag_cfg.diag_per > zero) {
+            // Advance past all period boundaries satisfied by this step using the same
+            // formula ERF::restart() uses so continuous and restarted cadences match
+            // identically even after a multi-period timestep.
+            const double per = static_cast<double>(hoc_diag_cfg.diag_per);
+            last_hoc_diag_time = std::floor((time + 0.1 * dt_lev0) / per) * per + per;
+        }
+    }
+
     if (solverChoice.rad_uses_interface())
     {
         if ( rad_datalog_int > 0 &&
@@ -3707,6 +3720,15 @@ ERF::InitData_post ()
         ResetIntervalMeans();
     }
 
+    // Write fresh-start t=0 HOC diagnostics BEFORE the initial checkpoint (chk00000) so
+    // chk00000 captures t=0 HocShocCarried state consistently with intermediate checkpoints.
+    if (hoc_diag_cfg.enabled() && restart_chkfile.empty()) {
+        write_hoc_diagnostics(t_new[0]);
+        if (hoc_diag_cfg.diag_per > zero) {
+            last_hoc_diag_time = t_new[0] + static_cast<double>(hoc_diag_cfg.diag_per);
+        }
+    }
+
     // After the plotfiles, as in WriteAtIntermediateTime: an initial checkpoint
     // has to record the averaging window the run carries into step 1, which is
     // the one left behind by the block above, not the t=0 sample that only the
@@ -3784,6 +3806,12 @@ ERF::InitData_post ()
             // some variables staggered
             write_1D_profiles_stag(t_new[0]);
         }
+    }
+
+    if (hoc_diag_cfg.enabled() && !restart_chkfile.empty()) {
+        // Validate HocShocCarried and full NetCDF4 schema/footprint preflight BEFORE
+        // reconciling/truncating any stale post-checkpoint records on disk.
+        reconcile_hoc_diagnostics_on_restart();
     }
 
     // Points sampled to logs: cells of level 0 (erf.sample_point), or points in domain
@@ -5036,6 +5064,10 @@ ERF::restart ()
     if (m_plot2d_per_2 > zero) {last_plot2d_file_time_2 = plot_time(m_plot2d_per_2);}
     if (m_plot3d_per_1 > zero) {last_plot3d_file_time_1 = plot_time(m_plot3d_per_1);}
     if (m_plot3d_per_2 > zero) {last_plot3d_file_time_2 = plot_time(m_plot3d_per_2);}
+    if (hoc_diag_cfg.diag_per > zero) {
+        last_hoc_diag_time = next_time(static_cast<double>(hoc_diag_cfg.diag_per));
+    }
+    hoc_restart_time = cur_time;
 
     for (int i = 0; i < m_subvol_per.size(); i++) {
         if (m_subvol_per[i] > zero) {last_subvol_time[i] = plot_time(m_subvol_per[i]);}
@@ -5657,6 +5689,53 @@ ERF::ReadParameters ()
 
         pp.queryAdd("profile_int", profile_int);
         pp.queryAdd("destag_profiles", destag_profiles);
+
+        pp.queryAdd("hoc_diag_int", hoc_diag_cfg.diag_int);
+        pp.queryAdd("hoc_diag_per", hoc_diag_cfg.diag_per);
+        pp.queryAdd("hoc_diag_file", hoc_diag_cfg.diag_file);
+        pp.queryAdd("hoc_qc_threshold", hoc_diag_cfg.qc_threshold);
+        pp.queryAdd("hoc_var_floor", hoc_diag_cfg.var_floor);
+        pp.queryAdd("hoc_check_consistency", hoc_diag_cfg.check_consistency);
+        pp.queryAdd("hoc_diag_level", hoc_diag_cfg.diag_level);
+        pp.queryAdd("hoc_diag_margin", hoc_diag_cfg.diag_margin);
+        pp.queryAdd("hoc_shoc_compare", hoc_diag_cfg.shoc_compare);
+        pp.queryAdd("hoc_shoc_apriori", hoc_diag_cfg.shoc_apriori);
+        pp.queryAdd("hoc_shoc_apriori_tke_source", hoc_diag_cfg.shoc_apriori_tke_source);
+        if (hoc_diag_cfg.qc_threshold < zero) {
+            Abort("erf.hoc_qc_threshold must be non-negative");
+        }
+        if (hoc_diag_cfg.var_floor <= zero) {
+            Abort("erf.hoc_var_floor must be strictly positive");
+        }
+        if (hoc_diag_cfg.diag_level < 0 || hoc_diag_cfg.diag_level > max_level) {
+            Abort("erf.hoc_diag_level must be in [0, amr.max_level]");
+        }
+        if (hoc_diag_cfg.diag_margin < 0) {
+            Abort("erf.hoc_diag_margin must be non-negative");
+        }
+        if (hoc_diag_cfg.shoc_apriori_tke_source != "les_total" &&
+            hoc_diag_cfg.shoc_apriori_tke_source != "shoc_carried") {
+            Abort("erf.hoc_shoc_apriori_tke_source must be 'les_total' or 'shoc_carried'");
+        }
+        if (hoc_diag_cfg.shoc_compare && hoc_diag_cfg.diag_level == 0) {
+            Abort("erf.hoc_shoc_compare requires erf.hoc_diag_level > 0");
+        }
+        if (pp.contains("hoc_coarse_blocks")) {
+            pp.getarr("hoc_coarse_blocks", hoc_diag_cfg.coarse_blocks);
+            for (int blk : hoc_diag_cfg.coarse_blocks) {
+                if (blk <= 0) {
+                    Abort("erf.hoc_coarse_blocks entries must be positive integers");
+                }
+            }
+        }
+        if (hoc_diag_cfg.diag_int > 0 && hoc_diag_cfg.diag_per > zero) {
+            Abort("Must choose only one of erf.hoc_diag_int or erf.hoc_diag_per");
+        }
+        if (hoc_diag_cfg.enabled()) {
+#ifndef ERF_USE_NETCDF
+            Abort("erf.hoc_diag_int / erf.hoc_diag_per require ERF compiled with ERF_ENABLE_NETCDF=ON");
+#endif
+        }
 
         pp.queryAdd("plot_lsm", plot_lsm);
 

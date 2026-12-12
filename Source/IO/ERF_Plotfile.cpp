@@ -1761,6 +1761,31 @@ ERF::FillPlot3DVars (int lev,
                                     ? &native_shoc_driver[lev]->shoc_cond_diagnostics()
                                     : nullptr);
     }
+    if (containerHasElement(plot_var_names, "shoc_evap")) {
+        copy_native_shoc_diagnostic(have_native_shoc_diagnostics
+                                    ? &native_shoc_driver[lev]->shoc_evap_diagnostics()
+                                    : nullptr);
+    }
+    if (containerHasElement(plot_var_names, "shoc_theta_tend")) {
+        copy_native_shoc_diagnostic(have_native_shoc_diagnostics
+                                    ? &native_shoc_driver[lev]->theta_tend_diagnostics()
+                                    : nullptr);
+    }
+    if (containerHasElement(plot_var_names, "shoc_qv_tend")) {
+        copy_native_shoc_diagnostic(have_native_shoc_diagnostics
+                                    ? &native_shoc_driver[lev]->qv_tend_diagnostics()
+                                    : nullptr);
+    }
+    if (containerHasElement(plot_var_names, "shoc_qc_tend")) {
+        copy_native_shoc_diagnostic(have_native_shoc_diagnostics
+                                    ? &native_shoc_driver[lev]->qc_tend_diagnostics()
+                                    : nullptr);
+    }
+    if (containerHasElement(plot_var_names, "shoc_nc_tend")) {
+        copy_native_shoc_diagnostic(have_native_shoc_diagnostics
+                                    ? &native_shoc_driver[lev]->nc_tend_diagnostics()
+                                    : nullptr);
+    }
     if (containerHasElement(plot_var_names, "wqls_sec")) {
         copy_native_shoc_diagnostic(have_native_shoc_diagnostics
                                     ? &native_shoc_driver[lev]->wqls_sec_diagnostics()

@@ -329,6 +329,7 @@ ShocPDF::diagnose_pdf (ShocColumnData& col,
     {
         BL_PROFILE("SHOC::advance::pdf::main_kernel");
         const SatMethod sat_method = SolverChoice::saturation_method;
+        const bool compute_cond = opts.extra_shoc_diags || col.compute_cond_diag;
         ParallelFor(cell_box, [=] AMREX_GPU_DEVICE (int ic, int k, int) noexcept
         {
             const Real thl_first = thetal(ic,k,0);
@@ -400,7 +401,7 @@ ShocPDF::diagnose_pdf (ShocColumnData& col,
             wthv_sec(ic,k,0) = compute_buoyancy_flux(wthl_sec(ic,k,0), wqw_sec(ic,k,0),
                                                      p_mid(ic,k,0), wqls);
 
-            if (opts.extra_shoc_diags) {
+            if (compute_cond) {
                 const Real dt = static_cast<Real>(dt_d);
                 const Real ql_change = ql - old_ql;
                 shoc_cond(ic,k,0) = amrex::max(0.0_rt, ql_change / amrex::max(dt, eps()));

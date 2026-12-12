@@ -1,0 +1,7 @@
+CEXE_sources += ERF_InitP3Warm.cpp
+CEXE_sources += ERF_AdvanceP3Warm.cpp
+CEXE_sources += ERF_UpdateP3Warm.cpp
+
+CEXE_headers += ERF_P3Warm.H
+CEXE_headers += ERF_P3WarmKernels.H
+CEXE_headers += ERF_P3WarmRainTableData.H

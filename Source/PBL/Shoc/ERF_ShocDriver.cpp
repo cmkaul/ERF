@@ -5,7 +5,10 @@
 #include "ERF_LengthScaleCellSize.H"
 
 #include <AMReX_BLProfiler.H>
+#include <AMReX_FileSystem.H>
 #include <AMReX_Gpu.H>
+#include <AMReX_ParallelDescriptor.H>
+#include <AMReX_VisMF.H>
 
 #include <algorithm>
 #include <cstring>
@@ -215,6 +218,22 @@ namespace erf_detail_ShocDriver {
         });
     }
 
+    void seed_external_buoyancy_flux_impl (
+        Box const& xy_box,
+        ShocColumnLayout layout,
+        Array4<const Real> const& wthv_seed,
+        Array4<Real> const& wthv_sec)
+    {
+        ParallelFor(xy_box, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+        {
+            const int ic = shoc_column_index(layout, i, j);
+            for (int kk = 0; kk < layout.nlev; ++kk) {
+                const int k = layout.kmin + kk;
+                wthv_sec(ic,kk,0) = wthv_seed(i,j,k,0);
+            }
+        });
+    }
+
     void store_carried_buoyancy_flux_impl (
         Box const& xy_box,
         ShocColumnLayout layout,
@@ -245,10 +264,13 @@ namespace erf_detail_ShocDriver {
                                        const MultiFab& qv_tend_cc,
                                        const MultiFab& qc_tend_cc,
                                        const MultiFab& qi_tend_cc,
+                                       const MultiFab& nc_tend_cc,
                                        const MultiFab& tke_tend_cc,
                                        int qv_comp,
                                        int qc_comp,
                                        int qi_comp,
+                                       int nc_comp,
+                                       bool has_number_closure,
                                        const ShocRuntimeOptions& opts,
                                        double dt_d)
     {
@@ -257,6 +279,7 @@ namespace erf_detail_ShocDriver {
         const bool has_qv = shoc_valid_comp(qv_comp, cons.nComp());
         const bool has_qc = shoc_valid_comp(qc_comp, cons.nComp());
         const bool has_qi = shoc_valid_comp(qi_comp, cons.nComp());
+        const bool has_nc = has_number_closure && shoc_valid_comp(nc_comp, cons.nComp());
 
         for (MFIter mfi(cons, false); mfi.isValid(); ++mfi) {
             const auto rho = cons.const_array(mfi);
@@ -265,6 +288,7 @@ namespace erf_detail_ShocDriver {
             const auto qv_tend = qv_tend_cc.const_array(mfi);
             const auto qc_tend = qc_tend_cc.const_array(mfi);
             const auto qi_tend = qi_tend_cc.const_array(mfi);
+            const auto nc_tend = nc_tend_cc.const_array(mfi);
             const auto tke_tend = tke_tend_cc.const_array(mfi);
 
             ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
@@ -284,6 +308,10 @@ namespace erf_detail_ShocDriver {
                     if (has_qi) {
                         cc(i,j,k,qi_comp) = amrex::max(
                             cc(i,j,k,qi_comp) + rho_val * dt * qi_tend(i,j,k), Real(0.));
+                    }
+                    if (has_nc) {
+                        cc(i,j,k,nc_comp) = amrex::max(
+                            cc(i,j,k,nc_comp) + rho_val * dt * nc_tend(i,j,k), Real(0.));
                     }
                 }
                 if (!opts.debug_disable_tke_state_update) {
@@ -312,7 +340,8 @@ using namespace erf_detail_ShocDriver;
 
 ShocDriver::ShocDriver (int lev, const SolverChoice& solver_choice)
     : m_lev(lev),
-      m_moisture_indices(solver_choice.moisture_indices)
+      m_moisture_indices(solver_choice.moisture_indices),
+      m_has_number_closure(shoc_moisture_model_provides_number_closure(solver_choice.moisture_type))
 {
     m_opts.transport_mode     = solver_choice.shoc_transport_mode;
     m_opts.momentum_transport = solver_choice.shoc_momentum_transport;
@@ -320,6 +349,20 @@ ShocDriver::ShocDriver (int lev, const SolverChoice& solver_choice)
     read_shoc_runtime_options(m_opts);
     validate_shoc_runtime_options(m_opts);
     warn_if_shoc_debug_overrides_active_once(m_opts);
+}
+
+ShocDriver::ShocDriver (int lev,
+                        const MoistureComponentIndices& moisture_indices,
+                        bool has_number_closure)
+    : m_lev(lev),
+      m_moisture_indices(moisture_indices),
+      m_has_number_closure(has_number_closure)
+{
+    m_opts.transport_mode     = ShocTransportMode::StateUpdate;
+    m_opts.momentum_transport = ShocMomentumTransport::StateUpdate;
+
+    read_shoc_runtime_options(m_opts);
+    validate_shoc_runtime_options(m_opts);
 }
 
 void
@@ -350,11 +393,42 @@ ShocDriver::ensure_storage (const MultiFab& cons,
         m_prev_turb_cc.DistributionMap() != cons.DistributionMap();
 
     if (carried_changed) {
-        m_prev_turb_valid = false;
-        m_prev_turb_cc.define(cons.boxArray(), cons.DistributionMap(), 3, 0);
-        m_prev_wthv_sec_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
-        m_prev_turb_cc.setVal(0.0);
-        m_prev_wthv_sec_cc.setVal(0.0);
+        if (m_prev_turb_valid && m_prev_turb_cc.isDefined() &&
+            m_prev_turb_cc.boxArray() == cons.boxArray()) {
+            // Same grid footprint redistributed across MPI ranks (e.g., checkpoint restore
+            // of HocShocCarried on a different rank count): migrate carried state intact.
+            MultiFab new_turb(cons.boxArray(), cons.DistributionMap(), 3, 0);
+            MultiFab new_wthv(cons.boxArray(), cons.DistributionMap(), 1, 0);
+            new_turb.setVal(0.0);
+            new_wthv.setVal(0.0);
+            new_turb.ParallelCopy(m_prev_turb_cc, 0, 0, 3);
+            new_wthv.ParallelCopy(m_prev_wthv_sec_cc, 0, 0, 1);
+            m_prev_turb_cc = std::move(new_turb);
+            m_prev_wthv_sec_cc = std::move(new_wthv);
+            if (m_prev_tke_cc.isDefined() && m_prev_tke_cc.boxArray() == cons.boxArray()) {
+                MultiFab new_tke(cons.boxArray(), cons.DistributionMap(), 1, 0);
+                new_tke.setVal(-1.0);
+                new_tke.ParallelCopy(m_prev_tke_cc, 0, 0, 1);
+                m_prev_tke_cc = std::move(new_tke);
+            } else {
+                m_prev_tke_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+                m_prev_tke_cc.setVal(-1.0);
+            }
+            if (m_shoc_cldfrac_cc.isDefined() && m_shoc_cldfrac_cc.boxArray() == cons.boxArray()) {
+                MultiFab new_cf(cons.boxArray(), cons.DistributionMap(), 1, 0);
+                new_cf.setVal(0.0);
+                new_cf.ParallelCopy(m_shoc_cldfrac_cc, 0, 0, 1);
+                m_shoc_cldfrac_cc = std::move(new_cf);
+            }
+        } else {
+            m_prev_turb_valid = false;
+            m_prev_turb_cc.define(cons.boxArray(), cons.DistributionMap(), 3, 0);
+            m_prev_wthv_sec_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+            m_prev_tke_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+            m_prev_turb_cc.setVal(0.0);
+            m_prev_wthv_sec_cc.setVal(0.0);
+            m_prev_tke_cc.setVal(-1.0);
+        }
     }
 
     if (storage_changed) {
@@ -363,6 +437,7 @@ ShocDriver::ensure_storage (const MultiFab& cons,
         m_qv_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_qc_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_qi_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+        m_nc_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_tke_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_u_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 1);
         m_v_tend_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 1);
@@ -379,6 +454,9 @@ ShocDriver::ensure_storage (const MultiFab& cons,
         m_shoc_ql_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_shoc_ql2_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_shoc_cond_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+        m_shoc_evap_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+        m_shoc_nc_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
+        m_shoc_tke_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_w_sec_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_wqls_sec_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
         m_wthv_sec_cc.define(cons.boxArray(), cons.DistributionMap(), 1, 0);
@@ -398,6 +476,7 @@ ShocDriver::ensure_storage (const MultiFab& cons,
     m_qv_tend_cc.setVal(0.0);
     m_qc_tend_cc.setVal(0.0);
     m_qi_tend_cc.setVal(0.0);
+    m_nc_tend_cc.setVal(0.0);
     m_tke_tend_cc.setVal(0.0);
     m_u_tend_cc.setVal(0.0);
     m_v_tend_cc.setVal(0.0);
@@ -413,6 +492,9 @@ ShocDriver::ensure_storage (const MultiFab& cons,
     m_shoc_ql_cc.setVal(0.0);
     m_shoc_ql2_cc.setVal(0.0);
     m_shoc_cond_cc.setVal(0.0);
+    m_shoc_evap_cc.setVal(0.0);
+    m_shoc_nc_cc.setVal(0.0);
+    m_shoc_tke_cc.setVal(0.0);
     m_w_sec_cc.setVal(0.0);
     m_wqls_sec_cc.setVal(0.0);
     m_wthv_sec_cc.setVal(0.0);
@@ -498,6 +580,9 @@ ShocDriver::get_carried_state (MultiFab& dst) const
     dst.ParallelCopy(m_prev_turb_cc, 0, Carried_tk, 3);
     dst.ParallelCopy(m_prev_wthv_sec_cc, 0, Carried_wthv_sec, 1);
     dst.ParallelCopy(m_shoc_cldfrac_cc, 0, Carried_cldfrac, 1);
+    if (m_prev_tke_cc.isDefined()) {
+        dst.ParallelCopy(m_prev_tke_cc, 0, Carried_tke, 1);
+    }
 }
 
 void
@@ -509,9 +594,11 @@ ShocDriver::set_carried_state (const MultiFab& src)
     m_prev_turb_cc.define(ba, dm, 3, 0);
     m_prev_wthv_sec_cc.define(ba, dm, 1, 0);
     m_shoc_cldfrac_cc.define(ba, dm, 1, 0);
+    m_prev_tke_cc.define(ba, dm, 1, 0);
     MultiFab::Copy(m_prev_turb_cc, src, Carried_tk, 0, 3, 0);
     MultiFab::Copy(m_prev_wthv_sec_cc, src, Carried_wthv_sec, 0, 1, 0);
     MultiFab::Copy(m_shoc_cldfrac_cc, src, Carried_cldfrac, 0, 1, 0);
+    MultiFab::Copy(m_prev_tke_cc, src, Carried_tke, 0, 1, 0);
     m_prev_turb_valid = true;
 }
 
@@ -521,6 +608,59 @@ ShocDriver::set_carried_state_unknown (MultiFab& mf)
     AMREX_ALWAYS_ASSERT(mf.nComp() == NumCarried);
     mf.setVal(0.0);
     mf.setVal(-1.0, Carried_cldfrac, 1);
+    mf.setVal(-1.0, Carried_tke, 1);
+}
+
+void
+ShocDriver::write_carried_state_checkpoint (const std::string& prefix) const
+{
+    if (!m_prev_turb_valid || !m_prev_turb_cc.isDefined()) {
+        return;
+    }
+    MultiFab carried(m_prev_turb_cc.boxArray(), m_prev_turb_cc.DistributionMap(), NumCarried, 0);
+    set_carried_state_unknown(carried);
+    get_carried_state(carried);
+    VisMF::Write(carried, prefix);
+}
+
+bool
+ShocDriver::read_carried_state_checkpoint (const std::string& prefix)
+{
+    int exists = 0;
+    if (ParallelDescriptor::IOProcessor()) {
+        exists = amrex::FileSystem::Exists(prefix + "_H") ? 1 : 0;
+    }
+    ParallelDescriptor::Bcast(&exists, 1, ParallelDescriptor::IOProcessorNumber());
+    if (!exists) {
+        return false;
+    }
+    MultiFab carried;
+    VisMF::Read(carried, prefix);
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        carried.nComp() == NumCarried,
+        "ShocDriver::read_carried_state_checkpoint: component count mismatch in " + prefix);
+    set_carried_state(carried);
+    return true;
+}
+
+void
+ShocDriver::sync_shoc_nc_diagnostic (const MultiFab& cons)
+{
+    if (!m_shoc_nc_cc.isDefined()) {
+        return;
+    }
+    const int nc_comp = m_moisture_indices.nc;
+    if (!shoc_valid_comp(nc_comp, cons.nComp())) {
+        return;
+    }
+    for (MFIter mfi(m_shoc_nc_cc, false); mfi.isValid(); ++mfi) {
+        const auto c_arr = cons.const_array(mfi);
+        auto nc_out = m_shoc_nc_cc.array(mfi);
+        ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            const Real rho = amrex::max(c_arr(i,j,k,Rho_comp), Real(1.0e-12));
+            nc_out(i,j,k) = amrex::max(Real(0.0), c_arr(i,j,k,nc_comp) / rho);
+        });
+    }
 }
 
 void
@@ -566,7 +706,7 @@ ShocDriver::advance (MultiFab& cons,
 
     std::string error_message;
     if (!shoc_driver_state_update_layout_supported(m_moisture_indices, cons.nComp(),
-                                                    error_message)) {
+                                                    m_has_number_closure, error_message)) {
         amrex::Abort(error_message.c_str());
     }
 
@@ -598,6 +738,8 @@ ShocDriver::advance (MultiFab& cons,
                                       shoc::default_init_run_on());
         }
         ShocColumnData& col = workspace.col;
+        col.diffuse_nc = m_has_number_closure && shoc_valid_comp(m_moisture_indices.nc, cons.nComp());
+        col.compute_cond_diag = m_has_number_closure;
         {
             BL_PROFILE("SHOC::advance::preprocess");
             ShocPreprocess::fill_columns(col, mfi, cons, xvel, yvel, zvel,
@@ -651,6 +793,7 @@ ShocDriver::advance (MultiFab& cons,
         auto qv_tend = m_qv_tend_cc.array(mfi);
         auto qc_tend = m_qc_tend_cc.array(mfi);
         auto qi_tend = m_qi_tend_cc.array(mfi);
+        auto nc_tend = m_nc_tend_cc.array(mfi);
         auto tke_tend = m_tke_tend_cc.array(mfi);
         auto u_tend_cc = m_u_tend_cc.array(mfi);
         auto v_tend_cc = m_v_tend_cc.array(mfi);
@@ -663,6 +806,10 @@ ShocDriver::advance (MultiFab& cons,
         auto shoc_ql_arr = m_shoc_ql_cc.array(mfi);
         auto shoc_ql2_arr = m_shoc_ql2_cc.array(mfi);
         auto shoc_cond_arr = m_shoc_cond_cc.array(mfi);
+        auto shoc_evap_arr = m_shoc_evap_cc.array(mfi);
+        auto shoc_nc_arr = m_shoc_nc_cc.array(mfi);
+        auto shoc_tke_arr = m_shoc_tke_cc.array(mfi);
+        auto prev_tke_arr = m_prev_tke_cc.array(mfi);
         auto w_sec_arr = m_w_sec_cc.array(mfi);
         auto wqls_sec_arr = m_wqls_sec_cc.array(mfi);
         auto wthv_sec_arr = m_wthv_sec_cc.array(mfi);
@@ -688,6 +835,7 @@ ShocDriver::advance (MultiFab& cons,
         const auto shoc_ql = col.shoc_ql.const_array();
         const auto shoc_ql2 = col.shoc_ql2.const_array();
         const auto shoc_cond = col.shoc_cond.const_array();
+        const auto shoc_evap = col.shoc_evap.const_array();
         const auto w_sec = col.w_sec.const_array();
         const auto wqls_sec = col.wqls_sec.const_array();
         const auto wthv_sec = col.wthv_sec.const_array();
@@ -711,6 +859,9 @@ ShocDriver::advance (MultiFab& cons,
         const auto col_qv_tend = col.qv_tend.const_array();
         const auto col_qc_tend = col.qc_tend.const_array();
         const auto col_qi_tend = col.qi_tend.const_array();
+        const auto col_nc_tend = col.nc_tend.const_array();
+        const auto col_nc_val  = col.nc.const_array();
+        const auto col_tke_val = col.tke.const_array();
         const auto col_tke_tend = col.tke_tend.const_array();
         const auto col_u_tend = col.u_tend.const_array();
         const auto col_v_tend = col.v_tend.const_array();
@@ -740,6 +891,10 @@ ShocDriver::advance (MultiFab& cons,
                     qv_tend(i,j,k) = col_qv_tend(ic,kk,0);
                     qc_tend(i,j,k) = col_qc_tend(ic,kk,0);
                     qi_tend(i,j,k) = col_qi_tend(ic,kk,0);
+                    nc_tend(i,j,k) = col_nc_tend(ic,kk,0);
+                    shoc_nc_arr(i,j,k) = col_nc_val(ic,kk,0);
+                    shoc_tke_arr(i,j,k) = col_tke_val(ic,kk,0);
+                    prev_tke_arr(i,j,k) = col_tke_val(ic,kk,0);
                     tke_tend(i,j,k) = col_tke_tend(ic,kk,0);
                     u_tend_cc(i,j,k) = col_u_tend(ic,kk,0);
                     v_tend_cc(i,j,k) = col_v_tend(ic,kk,0);
@@ -769,6 +924,7 @@ ShocDriver::advance (MultiFab& cons,
                     shoc_ql_arr(i,j,k) = shoc_ql(ic,kk,0);
                     shoc_ql2_arr(i,j,k) = shoc_ql2(ic,kk,0);
                     shoc_cond_arr(i,j,k) = shoc_cond(ic,kk,0);
+                    shoc_evap_arr(i,j,k) = shoc_evap(ic,kk,0);
                     w_sec_arr(i,j,k) = w_sec(ic,kk,0);
                     wqls_sec_arr(i,j,k) = wqls_sec(ic,kk,0);
                     wthv_sec_arr(i,j,k) = wthv_sec(ic,kk,0);
@@ -855,6 +1011,313 @@ ShocDriver::advance (MultiFab& cons,
     if (m_opts.debug_summary) {
         BL_PROFILE("SHOC::advance::debug_summary");
         print_debug_summary(dt);
+    }
+}
+
+void
+ShocDriver::evaluate_diagnostic (const MultiFab& cons,
+                                 const MultiFab& xvel,
+                                 const MultiFab& yvel,
+                                 const MultiFab& zvel,
+                                 const MultiFab* tau13,
+                                 const MultiFab* tau23,
+                                 const MultiFab* hfx3,
+                                 const MultiFab* qfx3,
+                                 const MultiFab* wthv_seed,
+                                 const MultiFab& z_phys_nd,
+                                 const Geometry& geom,
+                                 double dt,
+                                 bool use_external_wthv_seed,
+                                 const MultiFab* mf_m_x,
+                                 const MultiFab* mf_m_y)
+{
+    BL_PROFILE("SHOC::evaluate_diagnostic");
+
+    require_full_height_shoc_boxes(cons.boxArray(), geom.Domain());
+
+    m_cons_ptr = nullptr;
+    m_hfx3_ptr = nullptr;
+    m_qfx3_ptr = nullptr;
+    m_tau13_ptr = nullptr;
+    m_tau23_ptr = nullptr;
+    m_eddy_diffs_ptr = nullptr;
+
+    ensure_storage(cons, xvel, yvel, cons);
+
+    std::string error_message;
+    if (!shoc_driver_state_update_layout_supported(m_moisture_indices, cons.nComp(),
+                                                    m_has_number_closure, error_message)) {
+        amrex::Abort(error_message.c_str());
+    }
+
+    const amrex::Long n_local = cons.local_size();
+    AMREX_ALWAYS_ASSERT(n_local >= amrex::Long{0});
+    const amrex::Long current_size = static_cast<amrex::Long>(m_column_workspaces.size());
+    if (current_size < n_local) {
+        const amrex::Long old_size = current_size;
+        m_column_workspaces.resize(static_cast<std::size_t>(n_local));
+        for (amrex::Long n = old_size; n < n_local; ++n) {
+            m_column_workspaces[static_cast<std::size_t>(n)] =
+                std::make_unique<ShocColumnWorkspace>();
+        }
+    }
+
+    const auto dx = LengthScaleCellSize(geom);
+    amrex::Long local_index = 0;
+    for (MFIter mfi(cons, false); mfi.isValid(); ++mfi, ++local_index) {
+        ShocColumnWorkspace& workspace =
+            *m_column_workspaces[static_cast<std::size_t>(local_index)];
+        const Box& vbx = mfi.validbox();
+        const ShocColumnLayout active_layout = make_shoc_layout(vbx, geom);
+        workspace.ensure_capacity(active_layout, amrex::The_Async_Arena(),
+                                  shoc::default_init_run_on());
+        ShocColumnData& col = workspace.col;
+        col.diffuse_nc = m_has_number_closure && shoc_valid_comp(m_moisture_indices.nc, cons.nComp());
+        col.compute_cond_diag = true;
+
+        ShocPreprocess::fill_columns(col, mfi, cons, xvel, yvel, zvel,
+                                     hfx3, qfx3, tau13, tau23, z_phys_nd, geom,
+                                     m_moisture_indices);
+
+        {
+            const bool has_mf = (mf_m_x && mf_m_y);
+            const auto mx = (has_mf) ? mf_m_x->const_array(mfi) : Array4<const Real>{};
+            const auto my = (has_mf) ? mf_m_y->const_array(mfi) : Array4<const Real>{};
+            auto mf_area = col.mf_area.array();
+            const auto layout = col.layout;
+            ParallelFor(makeSlab(vbx, 2, vbx.smallEnd(2)), [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+            {
+                mf_area(shoc_column_index(layout, i, j), 0, 0) = (has_mf) ? mx(i, j, 0) * my(i, j, 0) : Real(1.0);
+            });
+        }
+
+        const auto layout = col.layout;
+        const Box xy_box = amrex::makeSlab(vbx, 2, layout.kmin);
+        const bool cold_seed = use_external_wthv_seed || !m_prev_turb_valid;
+
+        if (use_external_wthv_seed && wthv_seed != nullptr) {
+            seed_external_buoyancy_flux_impl(xy_box, layout, wthv_seed->const_array(mfi), col.wthv_sec.array());
+        } else {
+            seed_carried_buoyancy_flux(col, mfi);
+        }
+
+        if (cold_seed) {
+            col.tk.template setVal<amrex::RunOn::Device>(0.0_rt);
+            col.tkh.template setVal<amrex::RunOn::Device>(0.0_rt);
+            ShocDiagnostics::diagnose_pre_implicit(col, m_opts, dx[0], dx[1], 1.0e-9);
+            const auto cons_arr = cons.const_array(mfi);
+            auto tke_arr = col.tke.array();
+            ParallelFor(xy_box, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+            {
+                const int ic = shoc_column_index(layout, i, j);
+                for (int kk = 0; kk < layout.nlev; ++kk) {
+                    const int k = layout.kmin + kk;
+                    const Real rho = amrex::max(cons_arr(i, j, k, Rho_comp), 1.0e-12_rt);
+                    tke_arr(ic, kk, 0) = cons_arr(i, j, k, RhoKE_comp) / rho;
+                }
+            });
+            if (use_external_wthv_seed && wthv_seed != nullptr) {
+                seed_external_buoyancy_flux_impl(xy_box, layout, wthv_seed->const_array(mfi), col.wthv_sec.array());
+            } else {
+                seed_carried_buoyancy_flux(col, mfi);
+            }
+        } else {
+            seed_carried_turbulence_impl(xy_box, layout, cons.const_array(mfi),
+                                         m_prev_turb_cc.const_array(mfi),
+                                         m_eddy_coeffs_cc.const_array(mfi),
+                                         col.tk.array(), col.tkh.array(), true);
+            if (m_prev_tke_cc.isDefined()) {
+                const auto carried_turb = m_prev_turb_cc.const_array(mfi);
+                const auto carried_tke  = m_prev_tke_cc.const_array(mfi);
+                auto tke_arr = col.tke.array();
+                const Real min_tke = 4.0e-4_rt;
+                ParallelFor(xy_box, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+                {
+                    const int ic = shoc_column_index(layout, i, j);
+                    for (int kk = 0; kk < layout.nlev; ++kk) {
+                        const int k = layout.kmin + kk;
+                        if (carried_turb(i, j, k, 2) > 0.5_rt && carried_tke(i, j, k) >= 0.0_rt) {
+                            tke_arr(ic, kk, 0) = amrex::max(carried_tke(i, j, k), min_tke);
+                        }
+                    }
+                });
+            }
+        }
+
+        ShocImplicit::cache_baseline_state(col);
+        ShocDiagnostics::diagnose_pre_implicit(col, m_opts, dx[0], dx[1], dt);
+        ShocImplicit::advance_implicit_state(col, m_opts, dt);
+        ShocDiagnostics::diagnose_post_implicit(col, m_opts, dt);
+        ShocImplicit::finalize_from_pdf(col, m_opts, dt);
+
+        if (!use_external_wthv_seed) {
+            store_carried_buoyancy_flux(col, mfi);
+            store_carried_turbulence(col, mfi);
+            if (m_prev_tke_cc.isDefined()) {
+                auto prev_tke_arr = m_prev_tke_cc.array(mfi);
+                const auto col_tke_c = col.tke.const_array();
+                ParallelFor(xy_box, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+                {
+                    const int ic = shoc_column_index(layout, i, j);
+                    for (int kk = 0; kk < layout.nlev; ++kk) {
+                        const int k = layout.kmin + kk;
+                        prev_tke_arr(i, j, k) = col_tke_c(ic, kk, 0);
+                    }
+                });
+            }
+        }
+
+        auto tk_arr = m_eddy_coeffs_cc.array(mfi);
+        auto th_tend = m_theta_tend_cc.array(mfi);
+        auto qv_tend = m_qv_tend_cc.array(mfi);
+        auto qc_tend = m_qc_tend_cc.array(mfi);
+        auto qi_tend = m_qi_tend_cc.array(mfi);
+        auto nc_tend = m_nc_tend_cc.array(mfi);
+        auto tke_tend = m_tke_tend_cc.array(mfi);
+        auto u_tend_cc = m_u_tend_cc.array(mfi);
+        auto v_tend_cc = m_v_tend_cc.array(mfi);
+        auto pblh_arr = m_pblh_cc.array(mfi);
+        auto consumed_sens_flux_arr = m_consumed_sens_flux_cc.array(mfi);
+        auto consumed_laten_flux_arr = m_consumed_laten_flux_cc.array(mfi);
+        auto shoc_ustar_arr = m_shoc_ustar_cc.array(mfi);
+        auto shoc_olen_arr = m_shoc_olen_cc.array(mfi);
+        auto shoc_cldfrac_arr = m_shoc_cldfrac_cc.array(mfi);
+        auto shoc_ql_arr = m_shoc_ql_cc.array(mfi);
+        auto shoc_ql2_arr = m_shoc_ql2_cc.array(mfi);
+        auto shoc_cond_arr = m_shoc_cond_cc.array(mfi);
+        auto shoc_evap_arr = m_shoc_evap_cc.array(mfi);
+        auto shoc_nc_arr = m_shoc_nc_cc.array(mfi);
+        auto shoc_tke_arr = m_shoc_tke_cc.array(mfi);
+        auto w_sec_arr = m_w_sec_cc.array(mfi);
+        auto wqls_sec_arr = m_wqls_sec_cc.array(mfi);
+        auto wthv_sec_arr = m_wthv_sec_cc.array(mfi);
+        auto thl_sec_arr = m_thl_sec_cc.array(mfi);
+        auto qw_sec_arr = m_qw_sec_cc.array(mfi);
+        auto qwthl_sec_arr = m_qwthl_sec_cc.array(mfi);
+        auto wthl_sec_arr = m_wthl_sec_cc.array(mfi);
+        auto wqw_sec_arr = m_wqw_sec_cc.array(mfi);
+        auto w3_arr = m_w3_cc.array(mfi);
+        auto brunt_arr = m_brunt_cc.array(mfi);
+        auto isotropy_arr = m_isotropy_cc.array(mfi);
+        auto shear_prod_arr = m_shear_prod_cc.array(mfi);
+        auto buoy_prod_arr = m_buoy_prod_cc.array(mfi);
+        auto diss_tke_arr = m_diss_tke_cc.array(mfi);
+
+        const auto shoc_mix = col.shoc_mix.const_array();
+        const auto pblh = col.pblh.const_array();
+        const auto surf_sens_flux = col.surf_sens_flux.const_array();
+        const auto surf_lat_flux = col.surf_lat_flux.const_array();
+        const auto ustar = col.ustar.const_array();
+        const auto obklen = col.obklen.const_array();
+        const auto shoc_cldfrac = col.shoc_cldfrac.const_array();
+        const auto shoc_ql = col.shoc_ql.const_array();
+        const auto shoc_ql2 = col.shoc_ql2.const_array();
+        const auto shoc_cond = col.shoc_cond.const_array();
+        const auto shoc_evap = col.shoc_evap.const_array();
+        const auto w_sec = col.w_sec.const_array();
+        const auto wqls_sec = col.wqls_sec.const_array();
+        const auto wthv_sec = col.wthv_sec.const_array();
+        const auto thl_sec = col.thl_sec.const_array();
+        const auto qw_sec = col.qw_sec.const_array();
+        const auto qwthl_sec = col.qwthl_sec.const_array();
+        const auto wthl_sec = col.wthl_sec.const_array();
+        const auto wqw_sec = col.wqw_sec.const_array();
+        const auto w3 = col.w3.const_array();
+        const auto brunt = col.brunt.const_array();
+        const auto isotropy = col.isotropy.const_array();
+        const auto shear_prod = col.shear_prod.const_array();
+        const auto buoy_prod = col.buoy_prod.const_array();
+        const auto diss_tke = col.diss_tke.const_array();
+        const auto tk = col.tk.const_array();
+        const auto tkh = col.tkh.const_array();
+        const auto rho = col.rho.const_array();
+        const auto zt = col.zt.const_array();
+        const auto zi = col.zi.const_array();
+        const auto col_theta_tend = col.theta_tend.const_array();
+        const auto col_qv_tend = col.qv_tend.const_array();
+        const auto col_qc_tend = col.qc_tend.const_array();
+        const auto col_qi_tend = col.qi_tend.const_array();
+        const auto col_nc_tend = col.nc_tend.const_array();
+        const auto col_nc_val  = col.nc.const_array();
+        const auto col_tke_val = col.tke.const_array();
+        const auto col_tke_tend = col.tke_tend.const_array();
+        const auto col_u_tend = col.u_tend.const_array();
+        const auto col_v_tend = col.v_tend.const_array();
+
+        ParallelFor(xy_box, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+        {
+            const int ic = shoc_column_index(layout, i, j);
+            const int k0 = layout.kmin;
+            const Real rho_sfc = rho(ic, 0, 0);
+            for (int kk = 0; kk < layout.nlev; ++kk) {
+                const int k = layout.kmin + kk;
+                tk_arr(i, j, k, EddyDiff::Mom_v) = rho(ic, kk, 0) * tk(ic, kk, 0);
+                tk_arr(i, j, k, EddyDiff::Theta_v) = rho(ic, kk, 0) * tkh(ic, kk, 0);
+                tk_arr(i, j, k, EddyDiff::KE_v) = rho(ic, kk, 0) * tkh(ic, kk, 0);
+                tk_arr(i, j, k, EddyDiff::Scalar_v) = rho(ic, kk, 0) * tkh(ic, kk, 0);
+                tk_arr(i, j, k, EddyDiff::Q_v) = rho(ic, kk, 0) * tkh(ic, kk, 0);
+                tk_arr(i, j, k, EddyDiff::Turb_lengthscale) = shoc_mix(ic, kk, 0);
+
+                th_tend(i, j, k) = col_theta_tend(ic, kk, 0);
+                qv_tend(i, j, k) = col_qv_tend(ic, kk, 0);
+                qc_tend(i, j, k) = col_qc_tend(ic, kk, 0);
+                qi_tend(i, j, k) = col_qi_tend(ic, kk, 0);
+                nc_tend(i, j, k) = col_nc_tend(ic, kk, 0);
+                shoc_nc_arr(i, j, k) = col_nc_val(ic, kk, 0);
+                shoc_tke_arr(i, j, k) = col_tke_val(ic, kk, 0);
+                tke_tend(i, j, k) = col_tke_tend(ic, kk, 0);
+                u_tend_cc(i, j, k) = col_u_tend(ic, kk, 0);
+                v_tend_cc(i, j, k) = col_v_tend(ic, kk, 0);
+            }
+            consumed_sens_flux_arr(i, j, k0) = rho_sfc * surf_sens_flux(ic, 0, 0);
+            consumed_laten_flux_arr(i, j, k0) = rho_sfc * surf_lat_flux(ic, 0, 0);
+            shoc_ustar_arr(i, j, k0) = ustar(ic, 0, 0);
+            shoc_olen_arr(i, j, k0) = obklen(ic, 0, 0);
+        });
+
+        ParallelFor(xy_box, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+        {
+            const int ic = shoc_column_index(layout, i, j);
+            for (int kk = 0; kk < layout.nlev; ++kk) {
+                const int k = layout.kmin + kk;
+                pblh_arr(i, j, k) = pblh(ic, 0, 0);
+                shoc_cldfrac_arr(i, j, k) = shoc_cldfrac(ic, kk, 0);
+                shoc_ql_arr(i, j, k) = shoc_ql(ic, kk, 0);
+                shoc_ql2_arr(i, j, k) = shoc_ql2(ic, kk, 0);
+                shoc_cond_arr(i, j, k) = shoc_cond(ic, kk, 0);
+                shoc_evap_arr(i, j, k) = shoc_evap(ic, kk, 0);
+                w_sec_arr(i, j, k) = w_sec(ic, kk, 0);
+                wqls_sec_arr(i, j, k) = wqls_sec(ic, kk, 0);
+                wthv_sec_arr(i, j, k) = wthv_sec(ic, kk, 0);
+                brunt_arr(i, j, k) = brunt(ic, kk, 0);
+                isotropy_arr(i, j, k) = isotropy(ic, kk, 0);
+                thl_sec_arr(i, j, k) = weighted_linear_interp(zi(ic, kk, 0), zi(ic, kk + 1, 0),
+                                                              thl_sec(ic, kk, 0), thl_sec(ic, kk + 1, 0),
+                                                              zt(ic, kk, 0));
+                qw_sec_arr(i, j, k) = weighted_linear_interp(zi(ic, kk, 0), zi(ic, kk + 1, 0),
+                                                             qw_sec(ic, kk, 0), qw_sec(ic, kk + 1, 0),
+                                                             zt(ic, kk, 0));
+                qwthl_sec_arr(i, j, k) = weighted_linear_interp(zi(ic, kk, 0), zi(ic, kk + 1, 0),
+                                                                qwthl_sec(ic, kk, 0), qwthl_sec(ic, kk + 1, 0),
+                                                                zt(ic, kk, 0));
+                wthl_sec_arr(i, j, k) = weighted_linear_interp(zi(ic, kk, 0), zi(ic, kk + 1, 0),
+                                                               wthl_sec(ic, kk, 0), wthl_sec(ic, kk + 1, 0),
+                                                               zt(ic, kk, 0));
+                wqw_sec_arr(i, j, k) = weighted_linear_interp(zi(ic, kk, 0), zi(ic, kk + 1, 0),
+                                                              wqw_sec(ic, kk, 0), wqw_sec(ic, kk + 1, 0),
+                                                              zt(ic, kk, 0));
+                w3_arr(i, j, k) = weighted_linear_interp(zi(ic, kk, 0), zi(ic, kk + 1, 0),
+                                                         w3(ic, kk, 0), w3(ic, kk + 1, 0),
+                                                         zt(ic, kk, 0));
+                shear_prod_arr(i, j, k) = shear_prod(ic, kk, 0);
+                buoy_prod_arr(i, j, k) = buoy_prod(ic, kk, 0);
+                diss_tke_arr(i, j, k) = diss_tke(ic, kk, 0);
+            }
+        });
+    }
+
+    if (!use_external_wthv_seed) {
+        m_prev_turb_valid = true;
     }
 }
 
@@ -952,10 +1415,13 @@ ShocDriver::apply_state_update (MultiFab& cons,
                                  m_qv_tend_cc,
                                  m_qc_tend_cc,
                                  m_qi_tend_cc,
+                                 m_nc_tend_cc,
                                  m_tke_tend_cc,
                                  m_moisture_indices.qv,
                                  m_moisture_indices.qc,
                                  m_moisture_indices.qi,
+                                 m_moisture_indices.nc,
+                                 m_has_number_closure,
                                  m_opts,
                                  dt);
 

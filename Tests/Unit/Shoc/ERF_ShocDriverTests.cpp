@@ -3,6 +3,7 @@
 #include "ERF_EOS.H"
 #include "ERF_ShocColumnData.H"
 #include "ERF_ShocDriver.H"
+#include "ERF_ShocImplicit.H"
 #include "ERF_ShocPreprocess.H"
 #include "ERF_ShocStructure.H"
 #include "ERF_ShocTestUtils.H"
@@ -1827,4 +1828,121 @@ TEST(ShocDriver, FixturePreprocessStructureAndTkeStayBoundedBeforePdf)
             }
         }
     }
+}
+
+TEST(ShocDriver, P3WarmNumberClosureAcceptedAndImplicitNcDiffusionExactMMS)
+{
+    // Layout acceptance: P3_Warm provides a number closure while Morrison/WDM6 still do not.
+    const auto p3_indices = MoistureComponentIndices::from_moisture_model(MoistureType::P3_Warm);
+    const auto morr_indices = MoistureComponentIndices::from_moisture_model(MoistureType::Morrison);
+    std::string err;
+    EXPECT_TRUE(shoc_moisture_model_provides_number_closure(MoistureType::P3_Warm));
+    EXPECT_FALSE(shoc_moisture_model_provides_number_closure(MoistureType::Morrison));
+    EXPECT_FALSE(shoc_moisture_model_provides_number_closure(MoistureType::WDM6));
+    EXPECT_TRUE(shoc_driver_state_update_layout_supported(
+        p3_indices, NVAR_max, shoc_moisture_model_provides_number_closure(MoistureType::P3_Warm), err));
+    EXPECT_FALSE(shoc_driver_state_update_layout_supported(
+        morr_indices, NVAR_max, shoc_moisture_model_provides_number_closure(MoistureType::Morrison), err));
+
+    // Exact analytical / MMS checks on ShocImplicit::advance_implicit_state for vertical Nc diffusion
+    // on a uniform grid with uniform rho and uniform eddy diffusivity K_h:
+    //   1) Constant field nc(z) = N0 is an exact fixed point.
+    //   2) Single cosine eigenmode nc(z) = N0 + A cos(pi (k + 0.5) / N) satisfies zero-flux
+    //      Neumann BCs and decays by the exact discrete backward-Euler eigenvalue factor
+    //      1 / (1 + dt * K_h * (2/dz)^2 * sin^2(pi / (2N))).
+    //   3) Piecewise-constant step profile obeys exact column conservation and max principle.
+    constexpr int nlev_mms = 16;
+    constexpr Real dz_val = 50.0_rt;
+    constexpr Real rho_val = 1.1_rt;
+    constexpr Real kh_val = 12.0_rt;
+    constexpr Real dt_val = 10.0_rt;
+    constexpr Real N0 = 1.0e8_rt;
+    constexpr Real amp = 4.0e7_rt;
+
+    ShocColumnLayout layout{};
+    layout.nx = 3;
+    layout.ny = 1;
+    layout.ncell = 3;
+    layout.nlev = nlev_mms;
+    layout.imin = 0;
+    layout.jmin = 0;
+    layout.kmin = 0;
+    layout.kmax = nlev_mms - 1;
+
+    ShocColumnData col;
+    define_shoc_column_data(col, layout, amrex::The_Managed_Arena());
+    col.diffuse_nc = true;
+
+    auto zt = col.zt.array();
+    auto zi = col.zi.array();
+    auto dz = col.dz.array();
+    auto rho = col.rho.array();
+    auto tk = col.tk.array();
+    auto tkh = col.tkh.array();
+    auto thetal = col.thetal.array();
+    auto qw = col.qw.array();
+    auto tke = col.tke.array();
+    auto nc = col.nc.array();
+
+    const Real pi_val = std::acos(-1.0_rt);
+    for (int ic = 0; ic < 3; ++ic) {
+        for (int k = 0; k <= nlev_mms; ++k) {
+            zi(ic,k,0) = static_cast<Real>(k) * dz_val;
+        }
+        for (int k = 0; k < nlev_mms; ++k) {
+            zt(ic,k,0) = (static_cast<Real>(k) + 0.5_rt) * dz_val;
+            dz(ic,k,0) = dz_val;
+            rho(ic,k,0) = rho_val;
+            tk(ic,k,0) = kh_val;
+            tkh(ic,k,0) = kh_val;
+            thetal(ic,k,0) = 300.0_rt;
+            qw(ic,k,0) = 0.005_rt;
+            tke(ic,k,0) = 0.1_rt;
+            if (ic == 0) {
+                // Constant MMS
+                nc(ic,k,0) = N0;
+            } else if (ic == 1) {
+                // Single discrete cosine eigenmode MMS
+                nc(ic,k,0) = N0 + amp * std::cos(pi_val * (static_cast<Real>(k) + 0.5_rt) / static_cast<Real>(nlev_mms));
+            } else {
+                // Piecewise-constant step MMS
+                nc(ic,k,0) = (k < nlev_mms / 2) ? 2.0e8_rt : 0.0_rt;
+            }
+        }
+    }
+
+    Real col_sum_step_before = 0.0_rt;
+    for (int k = 0; k < nlev_mms; ++k) {
+        col_sum_step_before += rho_val * dz_val * nc(2,k,0);
+    }
+
+    ShocRuntimeOptions opts;
+    shoc_test::run_and_sync([&] {
+        ShocImplicit::cache_baseline_state(col);
+        ShocImplicit::advance_implicit_state(col, opts, dt_val);
+    });
+
+    const auto nc_after = col.nc.const_array();
+    const Real s = std::sin(pi_val / (2.0_rt * static_cast<Real>(nlev_mms)));
+    const Real lambda1 = (4.0_rt / (dz_val * dz_val)) * s * s;
+    const Real damping = 1.0_rt / (1.0_rt + dt_val * kh_val * lambda1);
+
+    Real col_sum_step_after = 0.0_rt;
+    for (int k = 0; k < nlev_mms; ++k) {
+        // Column 0: exact constant fixed point
+        EXPECT_NEAR(nc_after(0,k,0), N0, N0 * 1.0e-12_rt);
+
+        // Column 1: exact single-Fourier-mode analytical damping
+        const Real expected_cos = N0 + amp * damping
+            * std::cos(pi_val * (static_cast<Real>(k) + 0.5_rt) / static_cast<Real>(nlev_mms));
+        EXPECT_NEAR(nc_after(1,k,0), expected_cos, N0 * 1.0e-11_rt);
+
+        // Column 2: non-negativity + maximum principle
+        EXPECT_GE(nc_after(2,k,0), 0.0_rt);
+        EXPECT_LE(nc_after(2,k,0), 2.0e8_rt + 1.0_rt);
+        col_sum_step_after += rho_val * dz_val * nc_after(2,k,0);
+    }
+    EXPECT_NEAR(col_sum_step_after, col_sum_step_before, col_sum_step_before * 1.0e-12_rt);
+    // Diffusion must spread nonzero Nc across the interface into the initially zero upper half.
+    EXPECT_GT(nc_after(2, nlev_mms / 2, 0), 1.0e6_rt);
 }

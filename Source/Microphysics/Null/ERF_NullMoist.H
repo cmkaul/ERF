@@ -7,6 +7,7 @@
 #include <ERF_DataStruct.H>
 #include "ERF_SurfacePrecipitation.H"
 #include "ERF_SedimentationFlux.H"
+#include "ERF_ShocMicrophysicsContext.H"
 
 class NullMoist {
 
@@ -154,6 +155,17 @@ public:
     virtual
     void
     Set_Sed_Inflow (const amrex::MultiFab* inflow) { m_sed_inflow = inflow; }
+
+    virtual
+    void
+    Set_Shoc_Context (const ShocMicrophysicsContext& /*ctx*/) { }
+
+    virtual
+    void
+    Apply_Shoc_Cloud_Number_Closure (amrex::MultiFab& /*cons*/,
+                                     const amrex::MultiFab* /*base_state*/,
+                                     const ShocMicrophysicsContext& /*ctx*/,
+                                     const amrex::Real& /*dt*/) { }
 
     virtual
     void

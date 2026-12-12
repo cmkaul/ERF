@@ -277,6 +277,24 @@ ERF::Advance (int lev, double time, double dt_lev, int iteration, int /*ncycle*/
                                            dt_lev);
 
             if (native_shoc_driver[lev]) {
+                // Apply SHOC-coupled cloud-droplet number closure (e.g. P3_Warm Option A/B)
+                // directly to the post-SHOC state before halo fill and dycore transport so
+                // activation and partial-evaporation number sinks act on the exact cloud SHOC updated.
+                if (solverChoice.moisture_type != MoistureType::None &&
+                    native_shoc_driver[lev]->has_native_diagnostics()) {
+                    ShocMicrophysicsContext shoc_ctx;
+                    shoc_ctx.cldfrac   = &native_shoc_driver[lev]->shoc_cldfrac_diagnostics();
+                    shoc_ctx.cond_rate = &native_shoc_driver[lev]->shoc_cond_diagnostics();
+                    shoc_ctx.evap_rate = &native_shoc_driver[lev]->shoc_evap_diagnostics();
+                    shoc_ctx.w_sec     = &native_shoc_driver[lev]->w_sec_diagnostics();
+                    const amrex::MultiFab* base =
+                        (solverChoice.compressibility_type[lev] != CompressibilityType::FullyCompressible)
+                        ? &base_state[lev] : nullptr;
+                    micro->Apply_Shoc_Cloud_Number_Closure(lev, S_old, base, shoc_ctx,
+                                                           static_cast<Real>(dt_lev));
+                    native_shoc_driver[lev]->sync_shoc_nc_diagnostic(S_old);
+                }
+
                 // Native SHOC updates the old-time state before the dycore reads it.
                 // Re-fill the updated state, velocities, and momenta now so the
                 // pre-dycore checks and strain calculation see coherent fields.

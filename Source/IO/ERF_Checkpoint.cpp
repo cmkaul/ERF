@@ -600,6 +600,11 @@ ERF::WriteCheckpointFile () const
             VisMF::Write(shoc_carried, MultiFabFileFullPrefix(lev, checkpointname, "Level_", "ShocCarried"));
         }
 
+        if (lev == 0 && hoc_apriori_shoc_driver && hoc_apriori_shoc_driver->has_carried_state()) {
+            hoc_apriori_shoc_driver->write_carried_state_checkpoint(
+                checkpointname + "/HocShocCarried");
+        }
+
         IntVect ng = mapfac[lev][MapFacType::m_x]->nGrowVect();
         MultiFab mf_m(ba2d[lev],dmap[lev],1,ng);
         MultiFab::Copy(mf_m,*mapfac[lev][MapFacType::m_x],0,0,1,ng);
@@ -2354,6 +2359,16 @@ ERF::ReadCheckpointFile ()
                     lev, 0, 0, ShocDriver::NumCarried, IntVect(0))) {
                 native_shoc_driver[lev]->set_carried_state(shoc_carried);
             }
+        }
+
+        if (lev == 0 && hoc_diag_cfg.enabled() && hoc_diag_cfg.shoc_apriori) {
+            const int lev_crse = (hoc_diag_cfg.diag_level > 0) ? (hoc_diag_cfg.diag_level - 1) : 0;
+            if (!hoc_apriori_shoc_driver) {
+                hoc_apriori_shoc_driver = std::make_unique<ShocDriver>(lev_crse, solverChoice);
+            }
+            hoc_apriori_carried_restored =
+                hoc_apriori_shoc_driver->read_carried_state_checkpoint(
+                    restart_chkfile + "/HocShocCarried");
         }
 
         IntVect ng = mapfac[lev][MapFacType::m_x]->nGrowVect();

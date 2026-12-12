@@ -11,6 +11,7 @@
 #include "ERF_Morrison.H"
 #include "ERF_WSM6.H"
 #include "ERF_WDM6.H"
+#include "ERF_P3Warm.H"
 #include "ERF_SatAdj.H"
 #include "ERF_MoistNoCondensation.H"
 #include "ERF_SBMNullMoist.H"
@@ -47,6 +48,8 @@ public:
             SetModel<WSM6>();
         } else if (a_model_type == MoistureType::WDM6) {
             SetModel<WDM6>();
+        } else if (a_model_type == MoistureType::P3_Warm) {
+            SetModel<P3Warm>();
         } else if (a_model_type == MoistureType::SatAdj) {
             SetModel<SatAdj>();
         } else if (a_model_type == MoistureType::MoistNoCondensation) {
@@ -198,6 +201,20 @@ public:
     void Set_Sed_Inflow (const int& lev, const amrex::MultiFab* inflow) override
     {
         m_moist_model[lev]->Set_Sed_Inflow(inflow);
+    }
+
+    void Set_Shoc_Context (const int& lev, const ShocMicrophysicsContext& ctx) override
+    {
+        m_moist_model[lev]->Set_Shoc_Context(ctx);
+    }
+
+    void Apply_Shoc_Cloud_Number_Closure (const int& lev,
+                                          amrex::MultiFab& cons,
+                                          const amrex::MultiFab* base_state,
+                                          const ShocMicrophysicsContext& ctx,
+                                          const amrex::Real& dt) override
+    {
+        m_moist_model[lev]->Apply_Shoc_Cloud_Number_Closure(cons, base_state, ctx, dt);
     }
 
 protected:

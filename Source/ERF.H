@@ -69,6 +69,7 @@
 #include <ERF_MassSource.H>
 #include <ERF_IBFaceSet.H>
 #include <ERF_Provenance.H>
+#include <ERF_HOCDiagnostics.H>
 
 #ifdef ERF_USE_PARTICLES
 #include "ERF_ParticleData.H"
@@ -825,6 +826,8 @@ public:
 
     void write_1D_profiles (double time);
     void write_1D_profiles_stag (double time);
+    void write_hoc_diagnostics (double time);
+    void reconcile_hoc_diagnostics_on_restart ();
 
     // Fill the ghost cells the boundary planes read, then write the planes
     void write_bndry_planes (int step, double time);
@@ -2561,6 +2564,14 @@ private:
     int profile_int = -1;
     bool destag_profiles = true;
 
+    // CLUBB/SHOC higher-order closure diagnostics (NetCDF4)
+    hoc_diag::HocConfig hoc_diag_cfg;
+    bool hoc_diag_initialized = false;
+    double last_hoc_diag_time = -1.0;
+    double hoc_restart_time = -1.0;
+    bool hoc_apriori_carried_restored = false;
+    std::unique_ptr<ShocDriver> hoc_apriori_shoc_driver;
+
     // Checkpoint type, prefix and frequency
     std::string check_file {"chk"};
     int m_check_int = -1;
@@ -2620,7 +2631,8 @@ private:
                                                     // k-eqn RANS: eddy viscosity over its realizability cap
                                                     "cap_ratio",
                                                     // native SHOC diagnostics
-                                                    "pblh", "shoc_cldfrac", "shoc_ql", "shoc_ql2", "shoc_cond",
+                                                    "pblh", "shoc_cldfrac", "shoc_ql", "shoc_ql2", "shoc_cond", "shoc_evap",
+                                                    "shoc_theta_tend", "shoc_qv_tend", "shoc_qc_tend", "shoc_nc_tend",
                                                     "wqls_sec", "wthv_sec", "w_sec",
                                                     "thl_sec", "qw_sec", "qwthl_sec", "wthl_sec", "wqw_sec", "w3",
                                                     "brunt", "isotropy", "shear_prod", "buoy_prod", "diss_tke",

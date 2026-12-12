@@ -559,6 +559,7 @@ function(build_erf_lib erf_lib_name)
        ${SRC_DIR}/IO/ERF_TrackerOutput.cpp
        ${SRC_DIR}/IO/ERF_Write1DProfiles.cpp
        ${SRC_DIR}/IO/ERF_Write1DProfiles_stag.cpp
+       ${SRC_DIR}/IO/ERF_HOCDiagnostics.cpp
        ${SRC_DIR}/IO/ERF_WriteScalarProfiles.cpp
        ${SRC_DIR}/IO/ERF_Plotfile.cpp
        ${SRC_DIR}/IO/ERF_Plotfile2DCatalog.cpp
@@ -609,6 +610,9 @@ function(build_erf_lib erf_lib_name)
        ${SRC_DIR}/Microphysics/WDM6/ERF_InitWDM6.cpp
        ${SRC_DIR}/Microphysics/WDM6/ERF_AdvanceWDM6.cpp
        ${SRC_DIR}/Microphysics/WDM6/ERF_UpdateWDM6.cpp
+       ${SRC_DIR}/Microphysics/P3Warm/ERF_InitP3Warm.cpp
+       ${SRC_DIR}/Microphysics/P3Warm/ERF_AdvanceP3Warm.cpp
+       ${SRC_DIR}/Microphysics/P3Warm/ERF_UpdateP3Warm.cpp
        ${SRC_DIR}/Microphysics/SAM/ERF_InitSAM.cpp
        ${SRC_DIR}/Microphysics/SAM/ERF_CloudSAM.cpp
        ${SRC_DIR}/Microphysics/SAM/ERF_IceFall.cpp
@@ -816,6 +820,7 @@ function(build_erf_lib erf_lib_name)
   target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/Morrison>)
   target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/WSM6>)
   target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/WDM6>)
+  target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/P3Warm>)
   target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/SatAdj>)
   target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/SuperDropletsMoist>)
   target_include_directories(${erf_lib_name} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/Source/Microphysics/MoistNoCondensation>)  

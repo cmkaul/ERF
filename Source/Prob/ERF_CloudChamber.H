@@ -163,6 +163,7 @@ supports_moisture_model (const MoistureType moisture_type) noexcept
     case MoistureType::SAM:
     case MoistureType::WSM6:
     case MoistureType::WDM6:
+    case MoistureType::P3_Warm:
     case MoistureType::Morrison_NoIce:
     case MoistureType::Morrison:
     case MoistureType::SuperDroplets:

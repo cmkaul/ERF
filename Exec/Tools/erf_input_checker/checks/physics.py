@@ -27,7 +27,7 @@ ADV_TYPES = ["Centered_2nd", "Upwind_3rd", "Upwind_3rd_SL", "Centered_4th", "Upw
              "Blended_3rd4th", "Blended_5th6th"]
 TERRAIN_TYPES = ["None", "StaticFittedMesh", "MovingFittedMesh", "EB", "ImmersedForcing"]
 MOISTURE_MODELS = ["SAM", "SAM_NoIce", "SAM_NoPrecip_NoIce", "Kessler", "Kessler_NoRain", "SatAdj", "Morrison",
-                   "Morrison_NoIce", "WSM6", "WDM6", "SuperDroplets", "MoistNoCondensation", "SBM", "None"]
+                   "Morrison_NoIce", "WSM6", "WDM6", "P3_Warm", "SuperDroplets", "MoistNoCondensation", "SBM", "None"]
 DRIVERS = ["None", "PressureGradient", "GeostrophicWind"]
 
 _ENUM_RE = re.compile(r"AMREX_ENUM\(\s*(\w+)\s*,([^)]*)\)", re.S)

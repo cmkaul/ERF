@@ -160,6 +160,19 @@ void ERF::advance_microphysics (int lev,
             micro->Set_Sed_Inflow(lev, &sed_inflow);
         }
 
+        const bool pass_shoc_ctx =
+            solverChoice.turbChoice[lev].uses_native_shoc() &&
+            native_shoc_driver[lev] &&
+            native_shoc_driver[lev]->has_native_diagnostics();
+        if (pass_shoc_ctx) {
+            ShocMicrophysicsContext shoc_ctx;
+            shoc_ctx.cldfrac   = &native_shoc_driver[lev]->shoc_cldfrac_diagnostics();
+            shoc_ctx.cond_rate = &native_shoc_driver[lev]->shoc_cond_diagnostics();
+            shoc_ctx.evap_rate = &native_shoc_driver[lev]->shoc_evap_diagnostics();
+            shoc_ctx.w_sec     = &native_shoc_driver[lev]->w_sec_diagnostics();
+            micro->Set_Shoc_Context(lev, shoc_ctx);
+        }
+
         {
             // The scheme alone, apart from the halo fills and copies around it, so a
             // profile separates the microphysics work, which follows the clouds, from
@@ -169,6 +182,7 @@ void ERF::advance_microphysics (int lev,
                            static_cast<Real>(time), solverChoice, vars_new, z_phys_nd, phys_bc_type);
         }
 
+        if (pass_shoc_ctx) { micro->Set_Shoc_Context(lev, ShocMicrophysicsContext{}); }
         if (has_inflow) { micro->Set_Sed_Inflow(lev, nullptr); }
 
         // Under TwoWay coupling, hand the sedimentation fluxes to the flux registers, so

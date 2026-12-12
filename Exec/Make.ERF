@@ -340,6 +340,11 @@ include $(ERF_MOISTURE_WDM6_DIR)/Make.package
 VPATH_LOCATIONS   += $(ERF_MOISTURE_WDM6_DIR)
 INCLUDE_LOCATIONS += $(ERF_MOISTURE_WDM6_DIR)
 
+ERF_MOISTURE_P3WARM_DIR = $(ERF_SOURCE_DIR)/Microphysics/P3Warm
+include $(ERF_MOISTURE_P3WARM_DIR)/Make.package
+VPATH_LOCATIONS   += $(ERF_MOISTURE_P3WARM_DIR)
+INCLUDE_LOCATIONS += $(ERF_MOISTURE_P3WARM_DIR)
+
 # Shared Fortran support modules. module_libmassv, mp_radar and
 # module_model_constants exist as byte-identical copies under WSM6, WDM6 and
 # Morrison, so each basename is listed exactly once here and left out of the

@@ -88,6 +88,7 @@ ShocImplicit::cache_baseline_state (ShocColumnData& col)
     auto qv = col.qv.const_array();
     auto qc = col.qc.const_array();
     auto qi = col.qi.const_array();
+    auto nc = col.nc.const_array();
     auto u = col.u.const_array();
     auto v = col.v.const_array();
     auto tke = col.tke.const_array();
@@ -97,6 +98,7 @@ ShocImplicit::cache_baseline_state (ShocColumnData& col)
     auto qv_base = col.qv_base.array();
     auto qc_base = col.qc_base.array();
     auto qi_base = col.qi_base.array();
+    auto nc_base = col.nc_base.array();
     auto u_base = col.u_base.array();
     auto v_base = col.v_base.array();
     auto tke_base = col.tke_base_state.array();
@@ -109,6 +111,7 @@ ShocImplicit::cache_baseline_state (ShocColumnData& col)
         qv_base(ic,k,0) = qv(ic,k,0);
         qc_base(ic,k,0) = qc(ic,k,0);
         qi_base(ic,k,0) = qi(ic,k,0);
+        nc_base(ic,k,0) = nc(ic,k,0);
         u_base(ic,k,0) = u(ic,k,0);
         v_base(ic,k,0) = v(ic,k,0);
         tke_base(ic,k,0) = tke(ic,k,0);
@@ -198,9 +201,11 @@ ShocImplicit::advance_implicit_state (ShocColumnData& col,
 
     auto thetal = col.thetal.array();
     auto qw = col.qw.array();
+    auto nc = col.nc.array();
     auto tke = col.tke.array();
     auto u = col.u.array();
     auto v = col.v.array();
+    const bool diffuse_nc = col.diffuse_nc;
 
     const auto surf_tau_u = col.surf_tau_u.const_array();
     const auto surf_tau_v = col.surf_tau_v.const_array();
@@ -304,6 +309,19 @@ ShocImplicit::advance_implicit_state (ShocColumnData& col,
             qw(ic,k,0) = amrex::max(soln(ic,0,k), shoc_min_qw());
         }
 
+        if (diffuse_nc) {
+            for (int k = 0; k < nlev; ++k) {
+                rhs(ic,0,k) = amrex::max(nc(ic,k,0), 0.0_rt);
+                coeffA(ic,0,k) = (k > 0) ? -tkh_zi(ic,k,0) * tmpi(ic,k,0) * rdp_zt(ic,k,0) : 0.0_rt;
+                coeffC(ic,0,k) = (k < nlev - 1) ? -tkh_zi(ic,k+1,0) * tmpi(ic,k+1,0) * rdp_zt(ic,k,0) : 0.0_rt;
+                coeffB(ic,0,k) = 1.0_rt - coeffA(ic,0,k) - coeffC(ic,0,k);
+            }
+            SolveTridiag(ic, 0, 0, nlev - 1, soln, coeffA, coeffB, inv_coeffB, coeffC, rhs);
+            for (int k = 0; k < nlev; ++k) {
+                nc(ic,k,0) = amrex::max(soln(ic,0,k), 0.0_rt);
+            }
+        }
+
         for (int k = 0; k < nlev; ++k) {
             rhs(ic,0,k) = shoc_clamp(tke(ic,k,0), shoc_min_tke(), shoc_max_tke());
             coeffA(ic,0,k) = (k > 0) ? -tkh_zi(ic,k,0) * tmpi(ic,k,0) * rdp_zt(ic,k,0) : 0.0_rt;
@@ -349,6 +367,7 @@ ShocImplicit::finalize_from_pdf (ShocColumnData& col,
     auto qv_tend = col.qv_tend.array();
     auto qc_tend = col.qc_tend.array();
     auto qi_tend = col.qi_tend.array();
+    auto nc_tend = col.nc_tend.array();
     auto u_tend = col.u_tend.array();
     auto v_tend = col.v_tend.array();
     auto tke_tend = col.tke_tend.array();
@@ -360,6 +379,9 @@ ShocImplicit::finalize_from_pdf (ShocColumnData& col,
     const auto qv_base = col.qv_base.const_array();
     const auto qc_base = col.qc_base.const_array();
     const auto qi_base = col.qi_base.const_array();
+    const auto nc_arr = col.nc.const_array();
+    const auto nc_base = col.nc_base.const_array();
+    const bool diffuse_nc = col.diffuse_nc;
     const auto u_base = col.u_base.const_array();
     const auto v_base = col.v_base.const_array();
     const auto tke_base = col.tke_base_state.const_array();
@@ -410,6 +432,7 @@ ShocImplicit::finalize_from_pdf (ShocColumnData& col,
             qv_tend(ic,k,0) = (qv_new_loc - qv_base(ic,k,0)) / dt;
             qc_tend(ic,k,0) = (qc_new_loc - qc_base(ic,k,0)) / dt;
             qi_tend(ic,k,0) = (qi_new_loc - qi_base(ic,k,0)) / dt;
+            nc_tend(ic,k,0) = diffuse_nc ? ((nc_arr(ic,k,0) - nc_base(ic,k,0)) / dt) : 0.0_rt;
             u_tend(ic,k,0) = (u(ic,k,0) - u_base(ic,k,0)) / dt;
             v_tend(ic,k,0) = (v(ic,k,0) - v_base(ic,k,0)) / dt;
             tke_tend(ic,k,0) = (tke(ic,k,0) - tke_base(ic,k,0)) / dt;

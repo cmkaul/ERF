@@ -185,7 +185,7 @@ AMREX_ENUM(MoistureModelType,
  * @brief Moisture and microphysics model.
  */
 AMREX_ENUM(MoistureType,
-    SAM, SAM_NoIce, SAM_NoPrecip_NoIce, Kessler, Kessler_NoRain, SatAdj, Morrison, Morrison_NoIce, WSM6, WDM6, SuperDroplets, MoistNoCondensation, SBM, None
+    SAM, SAM_NoIce, SAM_NoPrecip_NoIce, Kessler, Kessler_NoRain, SatAdj, Morrison, Morrison_NoIce, WSM6, WDM6, P3_Warm, SuperDroplets, MoistNoCondensation, SBM, None
 );
 
 /**
@@ -508,6 +508,18 @@ struct MoistureComponentIndices {
             mi.snow_accum    = 1;
             mi.graupel_accum = 2;
             mi.precip_accum  = 3;
+            break;
+
+        case MoistureType::P3_Warm:
+            // Two-moment warm-rain P3: three liquid/vapor mass species (qv, qc, qr)
+            // followed by two number concentrations (nc, nr). qmoist is {rain_accum}.
+            mi.qv           = RhoQ1_comp;
+            mi.qc           = RhoQ2_comp;
+            mi.qr           = RhoQ3_comp;
+            mi.nc           = RhoQ4_comp;
+            mi.nr           = RhoQ5_comp;
+            mi.rain_accum   = 0;
+            mi.precip_accum = 0;
             break;
 
         case MoistureType::SuperDroplets:
@@ -2945,6 +2957,8 @@ struct SolverChoice {
             amrex::Print() << "Moisture Model: WSM6" << std::endl;
         } else if (moisture_type == MoistureType::WDM6) {
             amrex::Print() << "Moisture Model: WDM6" << std::endl;
+        } else if (moisture_type == MoistureType::P3_Warm) {
+            amrex::Print() << "Moisture Model: P3_Warm" << std::endl;
         } else if (moisture_type == MoistureType::Kessler) {
             amrex::Print() << "Moisture Model: Kessler" << std::endl;
         } else if (moisture_type == MoistureType::Kessler_NoRain) {

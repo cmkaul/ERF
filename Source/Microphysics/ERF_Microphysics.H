@@ -13,6 +13,7 @@
 #include "ERF_IndexDefines.H"
 #include "ERF_SurfacePrecipitation.H"
 #include "ERF_SedimentationFlux.H"
+#include "ERF_ShocMicrophysicsContext.H"
 
 /*! \brief Base class for microphysics interface */
 class Microphysics {
@@ -89,6 +90,18 @@ public:
      *         patches for the next Advance, or null (see ERF_SedimentationFlux.H) */
     virtual void Set_Sed_Inflow (const int& /*lev*/, const amrex::MultiFab* /*inflow*/) { }
 
+    /*! \brief Hand the moisture model at a level SHOC diagnostic fields for the next Advance */
+    virtual void Set_Shoc_Context (const int& /*lev*/, const ShocMicrophysicsContext& /*ctx*/) { }
+
+    /*! \brief Apply SHOC-coupled cloud-droplet number closure directly to the post-SHOC state
+     *         before dycore transport, so activation and partial-evaporation number sinks act
+     *         on the exact cloud parcel SHOC updated. No-op for schemes without SHOC number closure. */
+    virtual void Apply_Shoc_Cloud_Number_Closure (const int& /*lev*/,
+                                                  amrex::MultiFab& /*cons*/,
+                                                  const amrex::MultiFab* /*base_state*/,
+                                                  const ShocMicrophysicsContext& /*ctx*/,
+                                                  const amrex::Real& /*dt*/) { }
+
     /*! \brief get pointer to a moisture variable */
     virtual amrex::MultiFab* Get_Qmoist_Ptr (const int&, const int&) = 0;
 
@@ -151,6 +164,7 @@ public:
              || (a_moisture_type == MoistureType::Morrison_NoIce)
              || (a_moisture_type == MoistureType::WSM6)
              || (a_moisture_type == MoistureType::WDM6)
+             || (a_moisture_type == MoistureType::P3_Warm)
              || (a_moisture_type == MoistureType::Kessler)
              || (a_moisture_type == MoistureType::Kessler_NoRain)
              || (a_moisture_type == MoistureType::SatAdj)

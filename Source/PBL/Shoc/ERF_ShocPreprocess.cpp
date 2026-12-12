@@ -66,6 +66,7 @@ ShocPreprocess::fill_columns (ShocColumnData& col,
     auto qv_arr = col.qv.array();
     auto qc_arr = col.qc.array();
     auto qi_arr = col.qi.array();
+    auto nc_arr = col.nc.array();
     auto qw_arr = col.qw.array();
     auto shoc_ql_arr = col.shoc_ql.array();
     auto tabs_arr = col.tabs.array();
@@ -118,6 +119,7 @@ ShocPreprocess::fill_columns (ShocColumnData& col,
             const Real qv = load_q(cons_arr, i, j, k, moisture_indices.qv, rho, ncomp);
             const Real qc = load_q(cons_arr, i, j, k, moisture_indices.qc, rho, ncomp);
             const Real qi = load_q(cons_arr, i, j, k, moisture_indices.qi, rho, ncomp);
+            const Real nc = amrex::max(Real(0.0), load_q(cons_arr, i, j, k, moisture_indices.nc, rho, ncomp));
             const Real p = getPgivenRTh(cons_arr(i,j,k,RhoTheta_comp), qv);
             const Real tabs = getTgivenRandRTh(rho, cons_arr(i,j,k,RhoTheta_comp), qv);
             const Real ql_np = qc + qi;
@@ -142,6 +144,7 @@ ShocPreprocess::fill_columns (ShocColumnData& col,
             qv_arr(ic,kk,0) = qv;
             qc_arr(ic,kk,0) = qc;
             qi_arr(ic,kk,0) = qi;
+            nc_arr(ic,kk,0) = nc;
             qw_arr(ic,kk,0) = qv + qc + qi;
             shoc_ql_arr(ic,kk,0) = ql_np;
             tabs_arr(ic,kk,0) = tabs;

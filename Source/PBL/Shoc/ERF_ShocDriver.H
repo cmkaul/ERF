@@ -23,6 +23,12 @@ shoc_layout_requires_number_closure (const MoistureComponentIndices& indices,
 }
 
 inline bool
+shoc_moisture_model_provides_number_closure (MoistureType moisture_type) noexcept
+{
+    return moisture_type == MoistureType::P3_Warm;
+}
+
+inline bool
 shoc_driver_state_update_layout_supported (const MoistureComponentIndices& indices,
                                            int ncomp,
                                            std::string& error_message)
@@ -36,10 +42,26 @@ shoc_driver_state_update_layout_supported (const MoistureComponentIndices& indic
     return false;
 }
 
+inline bool
+shoc_driver_state_update_layout_supported (const MoistureComponentIndices& indices,
+                                           int ncomp,
+                                           bool has_number_closure,
+                                           std::string& error_message)
+{
+    if (!shoc_layout_requires_number_closure(indices, ncomp) || has_number_closure) {
+        return true;
+    }
+
+    return shoc_driver_state_update_layout_supported(indices, ncomp, error_message);
+}
+
 class ShocDriver
 {
 public:
     explicit ShocDriver (int lev, const SolverChoice& solver_choice);
+    explicit ShocDriver (int lev,
+                         const MoistureComponentIndices& moisture_indices,
+                         bool has_number_closure = false);
 
     void advance (amrex::MultiFab& cons,
                   amrex::MultiFab& xvel,
@@ -55,6 +77,24 @@ public:
                   double dt,
                   const amrex::MultiFab* mf_m_x = nullptr,
                   const amrex::MultiFab* mf_m_y = nullptr);
+
+    // Pure, non-mutating diagnostic evaluation on arbitrary coarse-grained columns
+    // (never alters caller state MultiFabs or host diffusivity/flux arrays).
+    void evaluate_diagnostic (const amrex::MultiFab& cons,
+                              const amrex::MultiFab& xvel,
+                              const amrex::MultiFab& yvel,
+                              const amrex::MultiFab& zvel,
+                              const amrex::MultiFab* tau13,
+                              const amrex::MultiFab* tau23,
+                              const amrex::MultiFab* hfx3,
+                              const amrex::MultiFab* qfx3,
+                              const amrex::MultiFab* wthv_seed,
+                              const amrex::MultiFab& z_phys_nd,
+                              const amrex::Geometry& geom,
+                              double dt,
+                              bool use_external_wthv_seed = true,
+                              const amrex::MultiFab* mf_m_x = nullptr,
+                              const amrex::MultiFab* mf_m_y = nullptr);
 
     void set_eddy_diffs () const;
     void set_diff_stresses () const;
@@ -89,6 +129,10 @@ public:
     const amrex::MultiFab& shoc_ql_diagnostics () const { return m_shoc_ql_cc; }
     const amrex::MultiFab& shoc_ql2_diagnostics () const { return m_shoc_ql2_cc; }
     const amrex::MultiFab& shoc_cond_diagnostics () const { return m_shoc_cond_cc; }
+    const amrex::MultiFab& shoc_evap_diagnostics () const { return m_shoc_evap_cc; }
+    const amrex::MultiFab& shoc_nc_diagnostics () const { return m_shoc_nc_cc; }
+    const amrex::MultiFab& shoc_tke_diagnostics () const { return m_shoc_tke_cc; }
+    void sync_shoc_nc_diagnostic (const amrex::MultiFab& cons);
     const amrex::MultiFab& w_sec_diagnostics () const { return m_w_sec_cc; }
     const amrex::MultiFab& wqls_sec_diagnostics () const { return m_wqls_sec_cc; }
     const amrex::MultiFab& wthv_sec_diagnostics () const { return m_wthv_sec_cc; }
@@ -103,6 +147,13 @@ public:
     const amrex::MultiFab& shear_prod_diagnostics () const { return m_shear_prod_cc; }
     const amrex::MultiFab& buoy_prod_diagnostics () const { return m_buoy_prod_cc; }
     const amrex::MultiFab& diss_tke_diagnostics () const { return m_diss_tke_cc; }
+    const amrex::MultiFab& theta_tend_diagnostics () const { return m_theta_tend_cc; }
+    const amrex::MultiFab& qv_tend_diagnostics () const { return m_qv_tend_cc; }
+    const amrex::MultiFab& qc_tend_diagnostics () const { return m_qc_tend_cc; }
+    const amrex::MultiFab& nc_tend_diagnostics () const { return m_nc_tend_cc; }
+    const amrex::MultiFab& tke_tend_diagnostics () const { return m_tke_tend_cc; }
+    const amrex::MultiFab& u_tend_diagnostics () const { return m_u_tend_cc; }
+    const amrex::MultiFab& v_tend_diagnostics () const { return m_v_tend_cc; }
     // SHOC's cloud fraction from its last call, or from set_carried_state before its first
     bool has_cloud_fraction () const { return m_shoc_cldfrac_cc.isDefined(); }
 
@@ -112,13 +163,16 @@ public:
     // radiation reads before SHOC's next call (a negative value there means none, so radiation
     // takes the binary cloud fraction in that cell)
     enum CarriedComp { Carried_tk = 0, Carried_tkh, Carried_known, Carried_wthv_sec,
-                       Carried_cldfrac, NumCarried };
+                       Carried_cldfrac, Carried_tke, NumCarried };
     bool has_carried_state () const { return m_prev_turb_valid; }
     // Copies the carried state into dst wherever this level's grids cover it, and leaves the
     // rest of dst as it is
     void get_carried_state (amrex::MultiFab& dst) const;
     // Takes the carried state from src, whose grids become this level's
     void set_carried_state (const amrex::MultiFab& src);
+    // Write/read carried state directly to/from a VisMF checkpoint prefix (for a priori HOC carry)
+    void write_carried_state_checkpoint (const std::string& prefix) const;
+    bool read_carried_state_checkpoint (const std::string& prefix);
     // Marks every cell of mf as holding no carried state
     static void set_carried_state_unknown (amrex::MultiFab& mf);
 
@@ -126,11 +180,13 @@ private:
     int m_lev;
     ShocRuntimeOptions m_opts;
     MoistureComponentIndices m_moisture_indices;
+    bool m_has_number_closure = false;
 
     amrex::MultiFab m_theta_tend_cc;
     amrex::MultiFab m_qv_tend_cc;
     amrex::MultiFab m_qc_tend_cc;
     amrex::MultiFab m_qi_tend_cc;
+    amrex::MultiFab m_nc_tend_cc;
     amrex::MultiFab m_tke_tend_cc;
     amrex::MultiFab m_u_tend_cc;
     amrex::MultiFab m_v_tend_cc;
@@ -139,6 +195,7 @@ private:
     amrex::MultiFab m_eddy_coeffs_cc;
     amrex::MultiFab m_prev_turb_cc;
     amrex::MultiFab m_prev_wthv_sec_cc;
+    amrex::MultiFab m_prev_tke_cc;
     amrex::MultiFab m_consumed_sens_flux_cc;
     amrex::MultiFab m_consumed_laten_flux_cc;
     amrex::MultiFab m_pblh_cc;
@@ -148,6 +205,9 @@ private:
     amrex::MultiFab m_shoc_ql_cc;
     amrex::MultiFab m_shoc_ql2_cc;
     amrex::MultiFab m_shoc_cond_cc;
+    amrex::MultiFab m_shoc_evap_cc;
+    amrex::MultiFab m_shoc_nc_cc;
+    amrex::MultiFab m_shoc_tke_cc;
     amrex::MultiFab m_w_sec_cc;
     amrex::MultiFab m_wqls_sec_cc;
     amrex::MultiFab m_wthv_sec_cc;

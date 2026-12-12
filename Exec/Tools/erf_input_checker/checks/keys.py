@@ -47,7 +47,7 @@ RENAMED_VALUES = {
 FREE_PREFIXES = ("prob.", "amrex.", "fabarray.", "DistributionMapping.",
                  "ensemble.", "erf.fire.", "erf.dust.", "erf.conductors.",
                  "erf.bodies", "erf.turbine", "erf.ibseb", "erf.subvol.",
-                 "erf.shoc.", "erf.sbm", "erf.rad", "erf.noahmp", "erf.lsm",
+                 "erf.shoc.", "erf.sbm", "erf.p3_warm.", "erf.rad", "erf.noahmp", "erf.lsm",
                  "erf.urban", "erf.canopy", "tiny_profiler.", "vismf.",
                  "erf.wps", "erf.cloud_chamber", "erf.seb", "erf.sdm",
                  "erf.inflow_log_law.", "erf.sampler", "erf.line_", "erf.plane_",
