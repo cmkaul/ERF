@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -2064,6 +2065,7 @@ CoarsenedLesState coarsen_les_state_to_crse_box (
         Gpu::copy(Gpu::hostToDevice, wthv_vec.begin(), wthv_vec.end(), d_wthv.begin());
         const double* tke_p  = d_tke.data();
         const double* wthv_p = d_wthv.data();
+        const double min_tke = kMinTke;
         for (MFIter mfi(out.cons, false); mfi.isValid(); ++mfi) {
             const Box& bx = mfi.validbox();
             auto c_arr = out.cons.array(mfi);
@@ -2076,7 +2078,7 @@ CoarsenedLesState coarsen_les_state_to_crse_box (
                                  + static_cast<size_t>(kk);
                 if (seed_tke_from_les && RhoKE_comp < ncomp) {
                     const double rho = static_cast<double>(c_arr(i, j, k, Rho_comp));
-                    c_arr(i, j, k, RhoKE_comp) = static_cast<Real>(rho * std::max(tke_p[idx], kMinTke));
+                    c_arr(i, j, k, RhoKE_comp) = static_cast<Real>(rho * amrex::max(tke_p[idx], min_tke));
                 }
                 w_arr(i, j, k) = static_cast<Real>(wthv_p[idx]);
             });
@@ -2487,6 +2489,17 @@ HocShocColumnData extract_shoc_column_data (
 
 #ifdef ERF_USE_NETCDF
 namespace {
+
+// HDF5's H5T__init_native_float_types probes IEEE-754 special bit patterns on first
+// NetCDF4 library initialization, which raises FE_INVALID under amrex.fpe_trap_invalid=1.
+struct ScopedHoldFPE {
+    std::fenv_t env{};
+    bool active = false;
+    ScopedHoldFPE () { active = (std::feholdexcept(&env) == 0); }
+    ~ScopedHoldFPE () { if (active) { std::fesetenv(&env); } }
+    ScopedHoldFPE (const ScopedHoldFPE&) = delete;
+    ScopedHoldFPE& operator= (const ScopedHoldFPE&) = delete;
+};
 
 void define_shoc_group_vars (
     int grp_id,
@@ -3069,6 +3082,7 @@ void validate_hoc_netcdf_preflight (
 {
     if (!amrex::ParallelDescriptor::IOProcessor()) { return; }
     if (!amrex::FileSystem::Exists(filename)) { return; }
+    ScopedHoldFPE fpe_guard;
     int ncid = -1;
     nc_check(nc_open(filename.c_str(), NC_NOWRITE, &ncid), "preflight nc_open " + filename);
     validate_hoc_preflight_ncid(ncid, filename, spec);
@@ -3082,6 +3096,7 @@ void reconcile_hoc_netcdf_on_restart (
     if (!amrex::ParallelDescriptor::IOProcessor()) { return; }
     if (!amrex::FileSystem::Exists(filename)) { return; }
 
+    ScopedHoldFPE fpe_guard;
     int ncid = -1;
     nc_check(nc_open(filename.c_str(), NC_NOWRITE, &ncid), "reconcile nc_open " + filename);
     int dim_time = -1;
@@ -3133,6 +3148,7 @@ void write_hoc_netcdf (
 {
     if (!amrex::ParallelDescriptor::IOProcessor()) { return; }
 
+    ScopedHoldFPE fpe_guard;
     const bool file_exists = amrex::FileSystem::Exists(filename);
     const bool do_create = create_new || !file_exists;
 

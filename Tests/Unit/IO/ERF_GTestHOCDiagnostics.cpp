@@ -76,7 +76,7 @@ Real rhotheta_from_p_qv (double p_pa, double qv) noexcept
     return static_cast<Real>(rth_moist / (1.0 + static_cast<double>(RvoRd) * qv));
 }
 
-TEST(HOCDiagnostics, MMS_ConstantFieldsAndExactThermo)
+static void run_MMS_ConstantFieldsAndExactThermo ()
 {
     const int nx = 8, ny = 8, nz = 8;
     const double dz = 50.0;
@@ -137,8 +137,9 @@ TEST(HOCDiagnostics, MMS_ConstantFieldsAndExactThermo)
     EXPECT_NEAR(res.scalars.at("rwp"), rho0 * qr0 * nz * dz, 1e-12);
     EXPECT_NEAR(res.scalars.at("cloud_cover_total"), 1.0, 1e-14);
 }
+TEST(HOCDiagnostics, MMS_ConstantFieldsAndExactThermo) { run_MMS_ConstantFieldsAndExactThermo(); }
 
-TEST(HOCDiagnostics, MMS_SingleFourierModeExactMomentsAndLinearBudgets)
+static void run_MMS_SingleFourierModeExactMomentsAndLinearBudgets ()
 {
     const int nx = 32, ny = 8, nz = 10;
     const double dz = 40.0;
@@ -217,8 +218,9 @@ TEST(HOCDiagnostics, MMS_SingleFourierModeExactMomentsAndLinearBudgets)
         EXPECT_NEAR(res.vars_zm.at("wp2_zm")[k], exp_wp2, 1e-11) << "k=" << k;
     }
 }
+TEST(HOCDiagnostics, MMS_SingleFourierModeExactMomentsAndLinearBudgets) { run_MMS_SingleFourierModeExactMomentsAndLinearBudgets(); }
 
-TEST(HOCDiagnostics, MMS_BimodalTwoPlumeSkewnessADG1AndCatastrophicCancellation)
+static void run_MMS_BimodalTwoPlumeSkewnessADG1AndCatastrophicCancellation ()
 {
     const int nx = 16, ny = 8, nz = 4;
     Geometry geom = make_periodic_geom(nx, ny, nz, 100.0, 100.0, 40.0);
@@ -292,8 +294,9 @@ TEST(HOCDiagnostics, MMS_BimodalTwoPlumeSkewnessADG1AndCatastrophicCancellation)
         EXPECT_NEAR(res.vars_zt.at("thlp3")[k], exact_thlp3, 1e-5 * exact_thlp3);
     }
 }
+TEST(HOCDiagnostics, MMS_BimodalTwoPlumeSkewnessADG1AndCatastrophicCancellation) { run_MMS_BimodalTwoPlumeSkewnessADG1AndCatastrophicCancellation(); }
 
-TEST(HOCDiagnostics, MMS_CoarseGrainingLawsAndNetCDFRestartAppend)
+static void run_MMS_CoarseGrainingLawsAndNetCDFRestartAppend ()
 {
     const int nx = 16, ny = 16, nz = 6;
     Geometry geom = make_periodic_geom(nx, ny, nz, 100.0, 100.0, 40.0);
@@ -412,8 +415,9 @@ TEST(HOCDiagnostics, MMS_CoarseGrainingLawsAndNetCDFRestartAppend)
     ParallelDescriptor::Barrier();
 #endif
 }
+TEST(HOCDiagnostics, MMS_CoarseGrainingLawsAndNetCDFRestartAppend) { run_MMS_CoarseGrainingLawsAndNetCDFRestartAppend(); }
 
-TEST(HOCDiagnostics, MMS_StaggeredVerticalModeDistinguishesZmFromZt)
+static void run_MMS_StaggeredVerticalModeDistinguishesZmFromZt ()
 {
     // Vertical Nyquist mode w(i, j, k_f) = (-1)^k_f * Aw * sin(kx * i):
     // cell-centered w_c = 0.5*(w_k + w_{k+1}) == 0 identically (so wp2_zt == 0),
@@ -465,8 +469,9 @@ TEST(HOCDiagnostics, MMS_StaggeredVerticalModeDistinguishesZmFromZt)
         EXPECT_NEAR(res.vars_zm.at("w_mean_zm")[k], 0.0, 1e-14) << "k=" << k;
     }
 }
+TEST(HOCDiagnostics, MMS_StaggeredVerticalModeDistinguishesZmFromZt) { run_MMS_StaggeredVerticalModeDistinguishesZmFromZt(); }
 
-TEST(HOCDiagnostics, ConsistencyCheck_DetectsCorruptedMoments)
+static void run_ConsistencyCheck_DetectsCorruptedMoments ()
 {
     const int nx = 16, ny = 8, nz = 4;
     Geometry geom = make_periodic_geom(nx, ny, nz, 100.0, 100.0, 40.0);
@@ -537,8 +542,9 @@ TEST(HOCDiagnostics, ConsistencyCheck_DetectsCorruptedMoments)
         EXPECT_FALSE(verify_hoc_consistency(bad, 1e-10, 1e-12, false).all_passed);
     }
 }
+TEST(HOCDiagnostics, ConsistencyCheck_DetectsCorruptedMoments) { run_ConsistencyCheck_DetectsCorruptedMoments(); }
 
-TEST(HOCDiagnostics, MMS_SubregionEvalBoxAndBlockSGS)
+static void run_MMS_SubregionEvalBoxAndBlockSGS ()
 {
     // 24x24x8 fine domain; crop 4-cell margin on all horizontal sides -> eval_box = [4..19, 4..19, 0..7]
     // Poison exterior cells with 1e6 to guarantee zero leakage outside eval_box.
@@ -713,8 +719,9 @@ TEST(HOCDiagnostics, MMS_SubregionEvalBoxAndBlockSGS)
         }
     }
 }
+TEST(HOCDiagnostics, MMS_SubregionEvalBoxAndBlockSGS) { run_MMS_SubregionEvalBoxAndBlockSGS(); }
 
-TEST(HOCDiagnostics, MMS_CoarseGrainFineToCoarseAndStretchedZ)
+static void run_MMS_CoarseGrainFineToCoarseAndStretchedZ ()
 {
     const int nx = 16, ny = 16, nz = 8;
     const IntVect rr(4, 4, 1);
@@ -783,14 +790,25 @@ TEST(HOCDiagnostics, MMS_CoarseGrainFineToCoarseAndStretchedZ)
         nullptr, &fznd, nullptr, false);
 
     // Check exact conservative block means, face velocity average, stretched z, and ground fluxes on every rank
+    auto copy_fab_to_host = [] (const FArrayBox& src) {
+        FArrayBox hfab(src.box(), src.nComp(), The_Pinned_Arena());
+        Gpu::dtoh_memcpy_async(hfab.dataPtr(), src.dataPtr(), src.nBytes());
+        Gpu::streamSynchronize();
+        return hfab;
+    };
     double max_rho_err = 0.0, max_rth_err = 0.0, max_u_err = 0.0, max_z_err = 0.0, max_qfx_err = 0.0;
     for (MFIter mfi(cg.cons); mfi.isValid(); ++mfi) {
         const Box& bx = mfi.validbox();
-        const auto c = cg.cons.const_array(mfi);
-        const auto u = cg.xvel.const_array(mfi);
-        const auto z = cg.z_phys_nd.const_array(mfi);
-        const auto q = cg.q1fx3.const_array(mfi);
-        const auto t13 = cg.tau13.const_array(mfi);
+        const FArrayBox hc   = copy_fab_to_host(cg.cons[mfi]);
+        const FArrayBox hu   = copy_fab_to_host(cg.xvel[mfi]);
+        const FArrayBox hz   = copy_fab_to_host(cg.z_phys_nd[mfi]);
+        const FArrayBox hq   = copy_fab_to_host(cg.q1fx3[mfi]);
+        const FArrayBox ht13 = copy_fab_to_host(cg.tau13[mfi]);
+        const auto c = hc.const_array();
+        const auto u = hu.const_array();
+        const auto z = hz.const_array();
+        const auto q = hq.const_array();
+        const auto t13 = ht13.const_array();
         const auto lo = lbound(bx), hi = ubound(bx);
         for (int k = lo.z; k <= hi.z; ++k) {
             for (int j = lo.y; j <= hi.y; ++j) {
@@ -819,8 +837,9 @@ TEST(HOCDiagnostics, MMS_CoarseGrainFineToCoarseAndStretchedZ)
     EXPECT_LT(max_z_err,   1e-12);
     EXPECT_LT(max_qfx_err, 1e-14);
 }
+TEST(HOCDiagnostics, MMS_CoarseGrainFineToCoarseAndStretchedZ) { run_MMS_CoarseGrainFineToCoarseAndStretchedZ(); }
 
-TEST(HOCDiagnostics, MMS_ShocAprioriDiagnosticAndNetCDFGroups)
+static void run_MMS_ShocAprioriDiagnosticAndNetCDFGroups ()
 {
     const int nx = 16, ny = 16, nz = 12;
     const IntVect rr(4, 4, 1);
@@ -1147,8 +1166,9 @@ TEST(HOCDiagnostics, MMS_ShocAprioriDiagnosticAndNetCDFGroups)
     ParallelDescriptor::Barrier();
 #endif
 }
+TEST(HOCDiagnostics, MMS_ShocAprioriDiagnosticAndNetCDFGroups) { run_MMS_ShocAprioriDiagnosticAndNetCDFGroups(); }
 
-TEST(HOCDiagnostics, B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency)
+static void run_B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency ()
 {
     const int nx = 16, ny = 16, nz = 4;
     const Real dx = Real(100.0), dy = Real(100.0), dz = Real(50.0);
@@ -1243,5 +1263,6 @@ TEST(HOCDiagnostics, B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency)
         EXPECT_FALSE(verify_hoc_consistency(bad_psd).all_passed);
     }
 }
+TEST(HOCDiagnostics, B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency) { run_B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency(); }
 
 } // anonymous namespace

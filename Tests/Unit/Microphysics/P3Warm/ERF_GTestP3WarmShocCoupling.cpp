@@ -28,6 +28,7 @@ namespace {
 using amrex::Box;
 using amrex::BoxArray;
 using amrex::DistributionMapping;
+using amrex::FArrayBox;
 using amrex::Geometry;
 using amrex::IntVect;
 using amrex::MFIter;
@@ -153,7 +154,21 @@ std::unique_ptr<MultiFab> make_uniform_z_phys_nd (const BoxArray& ba,
     return z_nd;
 }
 
-TEST(P3WarmERF, StandaloneCondensationActivationAndWaterConservation)
+amrex::FArrayBox copy_fab_to_host (const amrex::FArrayBox& src)
+{
+    amrex::FArrayBox hfab(src.box(), src.nComp(), amrex::The_Pinned_Arena());
+    amrex::Gpu::dtoh_memcpy_async(hfab.dataPtr(), src.dataPtr(), src.nBytes());
+    amrex::Gpu::streamSynchronize();
+    return hfab;
+}
+
+void copy_host_to_fab (const amrex::FArrayBox& hfab, amrex::FArrayBox& dst)
+{
+    amrex::Gpu::htod_memcpy_async(dst.dataPtr(), hfab.dataPtr(), dst.nBytes());
+    amrex::Gpu::streamSynchronize();
+}
+
+static void run_StandaloneCondensationActivationAndWaterConservation ()
 {
     const Box domain(IntVect(0,0,0), IntVect(1,1,3));
     const RealBox real_box({0.0, 0.0, 0.0}, {200.0, 200.0, 400.0});
@@ -210,7 +225,8 @@ TEST(P3WarmERF, StandaloneCondensationActivationAndWaterConservation)
 
     const Real qt_init = qv_init + Real(2.0e-4);
     for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-        const auto arr = cons.const_array(mfi);
+        const FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+        const auto arr = hcons.const_array();
         const Box& vbx = mfi.validbox();
         for (int k = vbx.smallEnd(2); k <= vbx.bigEnd(2); ++k) {
             const Real r  = arr(0,0,k,Rho_comp);
@@ -228,6 +244,7 @@ TEST(P3WarmERF, StandaloneCondensationActivationAndWaterConservation)
         }
     }
 }
+TEST(P3WarmERF, StandaloneCondensationActivationAndWaterConservation) { run_StandaloneCondensationActivationAndWaterConservation(); }
 
 TEST(P3WarmERF, RainSedimentationMatchesP3LabAndConservesMassAcrossZSplitBoxes)
 {
@@ -252,7 +269,8 @@ TEST(P3WarmERF, RainSedimentationMatchesP3LabAndConservesMassAcrossZSplitBoxes)
 
         total_water_before_out = Real(0.0);
         for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-            auto arr = cons.array(mfi);
+            FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+            auto arr = hcons.array();
             const Box& bx = mfi.growntilebox();
             for (int k = bx.smallEnd(2); k <= bx.bigEnd(2); ++k) {
                 const int kc = amrex::max(0, amrex::min(4, k));
@@ -281,6 +299,7 @@ TEST(P3WarmERF, RainSedimentationMatchesP3LabAndConservesMassAcrossZSplitBoxes)
                                              + arr(0,0,k,RhoQ3_comp)) * Real(100.0);
                 }
             }
+            copy_host_to_fab(hcons, cons[mfi]);
         }
 
         SolverChoice sc = make_p3_solver_choice(PBLType::None);
@@ -313,9 +332,12 @@ TEST(P3WarmERF, RainSedimentationMatchesP3LabAndConservesMassAcrossZSplitBoxes)
         for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
             const Box& vbx = mfi.validbox();
             if (!vbx.contains(IntVect(0, 0, vbx.smallEnd(2)))) { continue; }
-            const auto arr = cons.const_array(mfi);
-            const auto acc = rain_acc_mf->const_array(mfi);
-            const auto sdn = sed->down->const_array(mfi);
+            const FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+            const FArrayBox hacc  = copy_fab_to_host((*rain_acc_mf)[mfi]);
+            const FArrayBox hsdn  = copy_fab_to_host((*sed->down)[mfi]);
+            const auto arr = hcons.const_array();
+            const auto acc = hacc.const_array();
+            const auto sdn = hsdn.const_array();
             for (int k = vbx.smallEnd(2); k <= vbx.bigEnd(2); ++k) {
                 qr_out[k] = arr(0,0,k,RhoQ3_comp) / arr(0,0,k,Rho_comp);
                 nr_out[k] = arr(0,0,k,RhoQ5_comp) / arr(0,0,k,Rho_comp);
@@ -407,7 +429,8 @@ TEST(P3WarmShocCoupling, OptionAPrescribedAndOptionBPrognosticCoupleWithNativeSh
 
         // Moist boundary layer with upper-level saturation so SHOC forms cloud.
         for (MFIter mfi(cons_out); mfi.isValid(); ++mfi) {
-            auto arr = cons_out.array(mfi);
+            FArrayBox hcons = copy_fab_to_host(cons_out[mfi]);
+            auto arr = hcons.array();
             const Box& bx = mfi.growntilebox();
             for (int k = bx.smallEnd(2); k <= bx.bigEnd(2); ++k) {
                 const int kc = amrex::max(0, amrex::min(nz - 1, k));
@@ -435,6 +458,7 @@ TEST(P3WarmShocCoupling, OptionAPrescribedAndOptionBPrognosticCoupleWithNativeSh
                     }
                 }
             }
+            copy_host_to_fab(hcons, cons_out[mfi]);
         }
 
         SolverChoice sc = make_p3_solver_choice(PBLType::NATIVE_SHOC);
@@ -452,7 +476,8 @@ TEST(P3WarmShocCoupling, OptionAPrescribedAndOptionBPrognosticCoupleWithNativeSh
         // Compute total water before P3Warm (after SHOC surface flux + PDF update).
         total_water_before_out = Real(0.0);
         for (MFIter mfi(cons_out); mfi.isValid(); ++mfi) {
-            const auto arr = cons_out.const_array(mfi);
+            const FArrayBox hcons = copy_fab_to_host(cons_out[mfi]);
+            const auto arr = hcons.const_array();
             const Box& vbx = mfi.validbox();
             for (int k = vbx.smallEnd(2); k <= vbx.bigEnd(2); ++k) {
                 total_water_before_out += (arr(0,0,k,RhoQ1_comp)
@@ -482,7 +507,8 @@ TEST(P3WarmShocCoupling, OptionAPrescribedAndOptionBPrognosticCoupleWithNativeSh
 
         total_water_after_out = Real(0.0);
         for (MFIter mfi(cons_out); mfi.isValid(); ++mfi) {
-            const auto arr = cons_out.const_array(mfi);
+            const FArrayBox hcons = copy_fab_to_host(cons_out[mfi]);
+            const auto arr = hcons.const_array();
             const Box& vbx = mfi.validbox();
             for (int k = vbx.smallEnd(2); k <= vbx.bigEnd(2); ++k) {
                 total_water_after_out += (arr(0,0,k,RhoQ1_comp)
@@ -502,8 +528,10 @@ TEST(P3WarmShocCoupling, OptionAPrescribedAndOptionBPrognosticCoupleWithNativeSh
 
     int cloudy_cells_a = 0;
     for (MFIter mfi(cons_a); mfi.isValid(); ++mfi) {
-        const auto arr = cons_a.const_array(mfi);
-        const auto cf  = cf_a.const_array(mfi);
+        const FArrayBox hcons = copy_fab_to_host(cons_a[mfi]);
+        const FArrayBox hcf   = copy_fab_to_host(cf_a[mfi]);
+        const auto arr = hcons.const_array();
+        const auto cf  = hcf.const_array();
         const Box& vbx = mfi.validbox();
         for (int k = vbx.smallEnd(2); k <= vbx.bigEnd(2); ++k) {
             const Real r  = arr(0,0,k,Rho_comp);
@@ -532,8 +560,10 @@ TEST(P3WarmShocCoupling, OptionAPrescribedAndOptionBPrognosticCoupleWithNativeSh
 
     int cloudy_cells_b = 0;
     for (MFIter mfi(cons_b); mfi.isValid(); ++mfi) {
-        const auto arr = cons_b.const_array(mfi);
-        const auto cf  = cf_b.const_array(mfi);
+        const FArrayBox hcons = copy_fab_to_host(cons_b[mfi]);
+        const FArrayBox hcf   = copy_fab_to_host(cf_b[mfi]);
+        const auto arr = hcons.const_array();
+        const auto cf  = hcf.const_array();
         const Box& vbx = mfi.validbox();
         for (int k = vbx.smallEnd(2); k <= vbx.bigEnd(2); ++k) {
             const Real r  = arr(0,0,k,Rho_comp);
@@ -586,7 +616,8 @@ TEST(P3WarmShocCoupling, ShocAndP3ProcessRateAndHocDiagnosticsExposeAllSourceTer
     // Level 2 has subsaturated existing cloud (triggers shoc_evap > 0);
     // Levels 4..6 have supersaturated vapor (triggers shoc_cond > 0) plus rain.
     for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-        auto arr = cons.array(mfi);
+        FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+        auto arr = hcons.array();
         const Box& bx = mfi.growntilebox();
         for (int k = bx.smallEnd(2); k <= bx.bigEnd(2); ++k) {
             const int kc = amrex::max(0, amrex::min(nz - 1, k));
@@ -616,6 +647,7 @@ TEST(P3WarmShocCoupling, ShocAndP3ProcessRateAndHocDiagnosticsExposeAllSourceTer
                 }
             }
         }
+        copy_host_to_fab(hcons, cons[mfi]);
     }
 
     SolverChoice sc = make_p3_solver_choice(PBLType::NATIVE_SHOC);
@@ -702,7 +734,7 @@ TEST(P3WarmShocCoupling, ShocAndP3ProcessRateAndHocDiagnosticsExposeAllSourceTer
     EXPECT_GT(rate_mf.max(0), Real(0.0));         // Accretion active where cloud + rain coexist
 }
 
-TEST(P3WarmERF, TightCouplingIsRejectedAndHostThermoBoundaryIsConsistent)
+static void run_TightCouplingIsRejectedAndHostThermoBoundaryIsConsistent ()
 {
     // B4 regression: tight coupling must abort fail-closed for P3_Warm.
     {
@@ -765,12 +797,14 @@ TEST(P3WarmERF, TightCouplingIsRejectedAndHostThermoBoundaryIsConsistent)
     micro.Update_State_Vars_Lev(0, cons, *z_nd);
 
     for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-        const auto c = cons.const_array(mfi);
+        const FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+        const auto c = hcons.const_array();
         const Real th_out = c(0,0,0,RhoTheta_comp) / c(0,0,0,Rho_comp);
         EXPECT_NEAR(th_out, th_init, kRelTol * th_init);
         EXPECT_NEAR(getTgivenPandTh(p0_val, th_out, sc.rdOcp), T_host, kRelTol * T_host);
     }
 }
+TEST(P3WarmERF, TightCouplingIsRejectedAndHostThermoBoundaryIsConsistent) { run_TightCouplingIsRejectedAndHostThermoBoundaryIsConsistent(); }
 
 TEST(P3WarmShocCoupling, PreDycoreShocClosureActsBeforeTransportAndIsNotReplayedAfterAdvection)
 {
@@ -810,8 +844,10 @@ TEST(P3WarmShocCoupling, PreDycoreShocClosureActsBeforeTransportAndIsNotReplayed
     MultiFab wsec_mf(ba, dm, 1, 0);  wsec_mf.setVal(Real(0.25));
 
     for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-        auto c = cons.array(mfi);
-        auto e = evap_mf.array(mfi);
+        FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+        FArrayBox hevap = copy_fab_to_host(evap_mf[mfi]);
+        auto c = hcons.array();
+        auto e = hevap.array();
         c(0,0,0,Rho_comp) = rho_val; c(0,0,0,RhoTheta_comp) = rho_val * th_val;
         c(0,0,0,RhoQ1_comp) = rho_val * qv_val; c(0,0,0,RhoQ2_comp) = rho_val * qc0;
         c(0,0,0,RhoQ4_comp) = rho_val * nc0;
@@ -821,6 +857,8 @@ TEST(P3WarmShocCoupling, PreDycoreShocClosureActsBeforeTransportAndIsNotReplayed
         c(1,0,0,RhoQ1_comp) = rho_val * qv_val; c(1,0,0,RhoQ2_comp) = rho_val * qc0;
         c(1,0,0,RhoQ4_comp) = rho_val * nc1;
         e(1,0,0) = Real(0.0);
+        copy_host_to_fab(hcons, cons[mfi]);
+        copy_host_to_fab(hevap, evap_mf[mfi]);
     }
 
     SolverChoice sc = make_p3_solver_choice(PBLType::NATIVE_SHOC);
@@ -842,12 +880,14 @@ TEST(P3WarmShocCoupling, PreDycoreShocClosureActsBeforeTransportAndIsNotReplayed
     Real nc_cell0_post_shoc = Real(0.0);
     Real nc_cell1_post_shoc = Real(0.0);
     for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-        auto c = cons.array(mfi);
+        FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+        auto c = hcons.array();
         nc_cell0_post_shoc = c(0,0,0,RhoQ4_comp) / rho_val;
         nc_cell1_post_shoc = c(1,0,0,RhoQ4_comp) / rho_val;
         // Simulate dycore horizontal advection swapping cell 0 and cell 1:
         std::swap(c(0,0,0,RhoQ2_comp), c(1,0,0,RhoQ2_comp));
         std::swap(c(0,0,0,RhoQ4_comp), c(1,0,0,RhoQ4_comp));
+        copy_host_to_fab(hcons, cons[mfi]);
     }
     EXPECT_NEAR(nc_cell0_post_shoc, Real(0.5) * nc0, Real(1.0e4));
     EXPECT_NEAR(nc_cell1_post_shoc, nc1, Real(1.0e4));
@@ -862,7 +902,8 @@ TEST(P3WarmShocCoupling, PreDycoreShocClosureActsBeforeTransportAndIsNotReplayed
     micro.Update_State_Vars_Lev(0, cons, *z_nd);
 
     for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
-        const auto c = cons.const_array(mfi);
+        const FArrayBox hcons = copy_fab_to_host(cons[mfi]);
+        const auto c = hcons.const_array();
         const Real nc_now_at_0 = c(0,0,0,RhoQ4_comp) / rho_val; // advected from cell 1
         const Real nc_now_at_1 = c(1,0,0,RhoQ4_comp) / rho_val; // advected from cell 0
         EXPECT_NEAR(nc_now_at_0, nc1, Real(1.0e4));

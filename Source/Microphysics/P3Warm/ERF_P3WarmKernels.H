@@ -537,7 +537,7 @@ P3GammaPSD diagnose_cloud_psd (amrex::Real qc,
     const amrex::Real qc_in = qc / fc;
     const amrex::Real nc_in_raw = nc / fc;
 
-    amrex::Real nc_in = amrex::max(nc_in_raw, nsmall);
+    amrex::Real nc_in = amrex::max(nc_in_raw, amrex::Real(nsmall));
     bool projected = (nc_in != nc_in_raw);
 
     const amrex::Real nc_cm3 = nc_in * amrex::Real(1.0e-6) * rho;
@@ -584,7 +584,7 @@ amrex::Real diagnose_rain_mu_cao2008 (amrex::Real qr,
     if (qr < qsmall) {
         return amrex::Real(0.0);
     }
-    const amrex::Real nr_work = amrex::max(nr, nsmall);
+    const amrex::Real nr_work = amrex::max(nr, amrex::Real(nsmall));
     const amrex::Real inv_dum = std::cbrt(qr / (pi * rho_w * nr_work));
     if (inv_dum < amrex::Real(282.0e-6)) {
         return amrex::Real(8.282);
@@ -615,7 +615,7 @@ P3GammaPSD diagnose_rain_psd (amrex::Real qr,
         ? diagnose_rain_mu_cao2008(qr, nr, table)
         : mu_r_constant;
 
-    amrex::Real nr_work = amrex::max(nr, nsmall);
+    amrex::Real nr_work = amrex::max(nr, amrex::Real(nsmall));
     bool projected = (nr_work != nr);
 
     const amrex::Real m3_fac = (mu_r + amrex::Real(3.0))
@@ -1025,7 +1025,7 @@ amrex::Real compute_rain_self_collection_breakup (amrex::Real qr,
     if (qr < qsmall) {
         return amrex::Real(0.0);
     }
-    const amrex::Real nr_work = amrex::max(nr, nsmall);
+    const amrex::Real nr_work = amrex::max(nr, amrex::Real(nsmall));
     const amrex::Real size = std::cbrt(qr / (pi * rho_w * nr_work));
     constexpr amrex::Real threshold = amrex::Real(280.0e-6);
     const amrex::Real modifier = (size < threshold)

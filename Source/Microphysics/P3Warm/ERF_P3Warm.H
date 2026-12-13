@@ -149,6 +149,7 @@ public:
 
     void GetPlotVarNames (amrex::Vector<std::string>& a_vec) const override;
 
+    using NullMoist::GetPlotVar;
     void GetPlotVar (const std::string& a_name,
                      amrex::MultiFab& a_mf) const override;
 
@@ -164,10 +165,11 @@ public:
     const erf_p3_warm::P3WarmOptions& Options () const noexcept { return m_opts; }
     bool DoCond () const noexcept { return m_do_cond; }
 
-private:
+    // Public because NVCC requires enclosing member functions of extended __device__ lambdas to be public
     void AdvanceColumns (const amrex::Real& dt_advance,
                          const SolverChoice& solverChoice);
 
+private:
     void init_rain_tables ();
     erf_p3_warm::P3RainTableView rain_table_view () const noexcept;
 
