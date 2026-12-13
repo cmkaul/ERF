@@ -2569,8 +2569,8 @@ private:
     bool hoc_diag_initialized = false;
     double last_hoc_diag_time = -1.0;
     double hoc_restart_time = -1.0;
-    bool hoc_apriori_carried_restored = false;
-    std::unique_ptr<ShocDriver> hoc_apriori_shoc_driver;
+    std::map<std::string, bool> hoc_apriori_carried_restored;
+    std::map<std::string, std::unique_ptr<ShocDriver>> hoc_apriori_shoc_drivers;
 
     // Checkpoint type, prefix and frequency
     std::string check_file {"chk"};

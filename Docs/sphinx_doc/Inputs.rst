@@ -6983,6 +6983,293 @@ The native transport defaults are:
 
 These two transport lines may be omitted when the defaults are desired.
 
+.. _inputs-hoc-diagnostics:
+
+Online Higher-Order Closure (HOC) and A Priori SHOC Diagnostics
+===============================================================
+
+When ERF is compiled with NetCDF4 support (``ERF_ENABLE_NETCDF=ON``), it can compute
+online CLUBB/SHOC higher-order closure (HOC) diagnostics (1st–4th central moments,
+resolved + SGS + total fluxes, cloud/core conditional statistics, and ice/rain
+covariances) and evaluate **a priori** and **a posteriori** ``NATIVE_SHOC`` columns
+against coarse-grained LES truth in a single CF-1.8 NetCDF4 output file.
+
+Concept: Box-Filtering and Effective Grid Spacing (``dx_eff``)
+--------------------------------------------------------------
+
+To evaluate SHOC *a priori* from a fine LES state (horizontal grid spacing
+``dx_LES``), ERF conservatively averages each ``N_block x N_block`` horizontal patch
+of fine LES cells into one virtual coarse column of width
+``dx_eff = N_block * dx_LES`` (with ``ref_ratio_z = 1``, preserving all vertical
+levels):
+
+.. code-block:: text
+
+   Fine LES grid (dx_LES = 50 m), 8 x 8 cells = 400 m x 400 m:
+
+     +--+--+--+--+--+--+--+--+      N_block = 4                  N_block = 8
+     |  |  |  |  |  |  |  |  |      (4x4 LES cells / column)     (8x8 LES cells / column)
+     +--+--+--+--+--+--+--+--+
+     |  |  |  |  |  |  |  |  |      +----------+----------+      +---------------------+
+     +--+--+--+--+--+--+--+--+      | col(0,1) | col(1,1) |      |                     |
+     |  |  |  |  |  |  |  |  | ===> | dx_eff = |  200 m   |  or  |      col(0,0)       |
+     +--+--+--+--+--+--+--+--+      +----------+----------+      |   dx_eff = 400 m    |
+     |  |  |  |  |  |  |  |  |      | col(0,0) | col(1,0) |      |                     |
+     +--+--+--+--+--+--+--+--+      +----------+----------+      +---------------------+
+
+Each integer block size ``N_block`` serves two roles:
+
+1. **Exact discrete decomposition:** Integer ``N_block x N_block`` averaging preserves
+   exact conservation and the Law of Total Variance/Covariance/3rd Central Moment
+   between the domain profile and block statistics.
+2. **Scale-aware SHOC closure:** ``ShocDriver::evaluate_diagnostic`` caps SHOC's
+   turbulent mixing length using ``sqrt(dx_eff * dy_eff)``. Each filter scale
+   ``N_block`` constructs its own coarse ``Geometry`` with
+   ``dx_eff = N_block * dx_LES`` (or uses ``geom[hoc_crse_level]`` in nested AMR
+   runs), so SHOC knows the exact effective column width it is parameterizing.
+
+List of Parameters
+------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 46 14 10
+
+   * - Parameter
+     - Definition
+     - Type / Values
+     - Default
+   * - **erf.hoc_diag_int**
+     - Output cadence in coarse (level-0) timesteps. Mutually exclusive with
+       ``erf.hoc_diag_per``.
+     - Integer
+     - ``-1``
+   * - **erf.hoc_diag_per**
+     - Output cadence in physical seconds. Mutually exclusive with
+       ``erf.hoc_diag_int``.
+     - Real [s]
+     - ``-1.0``
+   * - **erf.hoc_diag_file**
+     - Output CF-1.8 NetCDF4 filename.
+     - String
+     - ``erf_hoc_diagnostics.nc``
+   * - **erf.hoc_diag_level**
+     - Single AMR level providing the LES state. Mutually exclusive with
+       ``erf.hoc_diag_levels``.
+     - Integer ``[0, max_level]``
+     - ``0``
+   * - **erf.hoc_diag_levels**
+     - List of nested LES levels (all ``> 0``, e.g., ``1 2``) evaluated onto a
+       **common** horizontal coarse footprint on ``erf.hoc_crse_level`` to isolate
+       LES-resolution sensitivity. Mutually exclusive with ``erf.hoc_diag_level``.
+     - Integer array
+     - *(empty)*
+   * - **erf.hoc_crse_level**
+     - Target coarse AMR level for nested coarsening and ``erf.hoc_shoc_compare``.
+       ``-1`` selects ``diag_level - 1`` for single-level runs or ``0`` for
+       multi-level ``hoc_diag_levels``. Supports multi-hop coarsening (e.g., L2
+       directly to L0) provided cumulative ``ref_ratio_z == 1``.
+     - Integer ``-1`` or ``[0, min(diag_levels)-1]``
+     - ``-1``
+   * - **erf.hoc_diag_margin**
+     - Number of coarse-level cells to crop from each horizontal boundary of the
+       evaluation box to exclude lateral nest-boundary adjustment zones.
+     - Integer ``>= 0``
+     - ``0``
+   * - **erf.hoc_coarse_blocks**
+     - One or more integer horizontal block sizes ``N_block`` (in cells of the
+       finest evaluated LES level) producing coarse-grained LES moments at
+       ``dx_eff = N_block * dx_LES``. On single-level (``hoc_diag_level = 0``) runs
+       with ``hoc_shoc_apriori = true``, every listed ``N_block`` automatically runs
+       an independent *a priori* SHOC driver.
+     - Positive integer array
+     - *(empty)*
+   * - **erf.hoc_shoc_compare**
+     - Extract live online (*a posteriori*) SHOC columns and resolved moments on
+       ``erf.hoc_crse_level`` over the shared coarse evaluation footprint into
+       ``/shoc_lev<C>`` and ``/shoc_lev<C>_resolved``. Requires ``NATIVE_SHOC`` on
+       ``erf.hoc_crse_level`` and ``diag_level(s) > 0``.
+     - Boolean
+     - ``false``
+   * - **erf.hoc_shoc_apriori**
+     - Run non-mutating diagnostic ``ShocDriver::evaluate_diagnostic`` on the
+       coarse-grained LES state(s).
+     - Boolean
+     - ``false``
+   * - **erf.hoc_shoc_apriori_all_blocks**
+     - **Nested runs only:** when extra ``erf.hoc_coarse_blocks`` are specified
+       alongside nested LES levels, also run *a priori* SHOC at those extra
+       ``N_block`` filter scales (``/shoc_apriori_lev<L>_<N>x<N>``). When
+       ``false``, extra blocks write only LES moment groups (``/coarse_<N>x<N>``).
+     - Boolean
+     - ``false``
+   * - **erf.hoc_shoc_apriori_tke_source**
+     - ``les_total`` seeds *a priori* SHOC TKE and buoyancy flux fresh from LES
+       total TKE/``wpthvp_tot`` at every sample; ``shoc_carried`` lets each
+       *a priori* SHOC driver carry its own prognostic TKE between samples and
+       persists it in checkpoints (``HocShocCarried*``).
+     - ``les_total`` / ``shoc_carried``
+     - ``les_total``
+   * - **erf.hoc_qc_threshold**
+     - Cloud liquid mixing-ratio threshold for conditional cloud statistics.
+     - Real [kg/kg]
+     - ``1.0e-5``
+   * - **erf.hoc_var_floor**
+     - Positive variance floor for skewness and correlation denominators.
+     - Real ``> 0``
+     - ``1.0e-12``
+   * - **erf.hoc_check_consistency**
+     - Enforce runtime realizability, Cauchy–Schwarz, PSD, and Law of Total
+       Variance/Covariance/3rd-Moment checks on every snapshot.
+     - Boolean
+     - ``true``
+
+Usage Examples and Schematics
+-----------------------------
+
+.. note::
+
+   On AMR levels running ``erf.pbl_type = NATIVE_SHOC``, set ``erf.les_type = None``
+   (do not pair ``Smagorinsky2D`` with ``NATIVE_SHOC``). In nested runs where level 0
+   runs SHOC and finer levels run LES, use per-level settings such as
+   ``erf.pbl_type = NATIVE_SHOC None`` and ``erf.les_type = None Deardorff``.
+
+Example A: Single-level LES — Filter-Scale Sensitivity
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Given one LES at ``dx_LES = 50 m`` (``max_level = 0``), evaluate *a priori* SHOC
+simultaneously across three filter scales ``N_block = 4, 8, 16``
+(``dx_eff = 200 m, 400 m, 800 m``):
+
+.. code-block:: text
+
+                     +---> N_block=4  (dx_eff=200 m) ---> /les_coarse_4x4   + /shoc_apriori_4x4   (Driver 1)
+   L0 LES (50 m) ----+---> N_block=8  (dx_eff=400 m) ---> /les_coarse_8x8   + /shoc_apriori_8x8   (Driver 2)
+                     +---> N_block=16 (dx_eff=800 m) ---> /les_coarse_16x16 + /shoc_apriori_16x16 (Driver 3)
+
+.. code-block:: text
+
+   amr.max_level = 0
+   erf.pbl_type = None
+   erf.les_type = Deardorff
+
+   erf.hoc_diag_int = 4
+   erf.hoc_diag_level = 0
+   erf.hoc_coarse_blocks = 4 8 16
+   erf.hoc_shoc_apriori = true
+   erf.hoc_shoc_apriori_tke_source = shoc_carried
+
+When ``erf.hoc_coarse_blocks`` has a single entry (e.g., ``4``), legacy group and
+checkpoint names ``/les_coarse_4x4``, ``/shoc_apriori``, and ``HocShocCarried`` are
+used. With multiple entries, each scale gets its own group
+(``/shoc_apriori_<N>x<N>``) and independent checkpoint (``HocShocCarried_<N>x<N>``).
+
+Example B: Two-Level Nested — A Posteriori vs. A Priori SHOC
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Compare live online SHOC on L0 (``dx = 200 m``) against coarse-grained L1 LES truth
+(``dx = 50 m``, ``ref_ratio = 4 4 1``) and *a priori* SHOC on the same L0 columns:
+
+.. code-block:: text
+
+   L0 live SHOC (200 m) ------------------------> /shoc_lev0  +  /shoc_lev0_resolved
+   L1 LES (50 m) --[coarsen 4x4 -> 200 m]-------> /les_coarse_4x4  +  /shoc_apriori (dx_eff=200 m)
+
+.. code-block:: text
+
+   amr.max_level = 1
+   amr.ref_ratio_vect = 4 4 1
+   erf.coupling_type = OneWay
+   erf.pbl_type = NATIVE_SHOC None
+   erf.les_type = None Deardorff
+
+   erf.hoc_diag_int = 4
+   erf.hoc_diag_level = 1
+   erf.hoc_diag_margin = 1
+   erf.hoc_shoc_compare = true
+   erf.hoc_shoc_apriori = true
+   erf.hoc_shoc_apriori_tke_source = shoc_carried
+
+Example C: Three-Level Nested — LES-Resolution Sensitivity
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With L0 running ``NATIVE_SHOC`` (``200 m``), L1 running coarse LES (``100 m``), and
+L2 running fine LES (``50 m``), evaluate both L1 and L2 onto the **exact same** L0
+columns (``common_crse_box``, defined by L2 minus ``hoc_diag_margin``):
+
+.. code-block:: text
+
+   Spatial footprint (all 3 evaluated on the exact same [X] columns on L0):
+     L0 domain (200 m):  [ . . . . . . . . . . . . . . . . ]
+     L1 nest   (100 m):      [ . . . . . . . . . . . . ]
+     L2 nest   ( 50 m):          [ . . . . . . . . ]
+     common_crse_box:              [ X X X X X X ]     <-- L2 minus margin=1, projected to L0
+
+   Outputs (all at dx_eff = 200 m on [X]):
+     L0 live SHOC (200 m) ------------------------> /shoc_lev0  +  /shoc_lev0_resolved
+     L1 LES (100 m) --[coarsen 2x2 -> 200 m]------> /les_lev1_coarse_2x2 + /shoc_apriori_lev1
+     L2 LES ( 50 m) --[coarsen 4x4 -> 200 m]------> /les_lev2_coarse_4x4 + /shoc_apriori_lev2
+
+.. code-block:: text
+
+   amr.max_level = 2
+   amr.ref_ratio_vect = 2 2 1  2 2 1
+   erf.coupling_type = OneWay
+   erf.pbl_type = NATIVE_SHOC None None
+   erf.les_type = None Deardorff Deardorff
+
+   erf.hoc_diag_int = 4
+   erf.hoc_diag_levels = 1 2
+   erf.hoc_crse_level = 0
+   erf.hoc_diag_margin = 1
+   erf.hoc_shoc_compare = true
+   erf.hoc_shoc_apriori = true
+   erf.hoc_shoc_apriori_tke_source = shoc_carried
+
+If you only want the finest LES level coarsened directly to L0 (multi-hop L2 to L0
+without L1), set ``erf.hoc_diag_level = 2`` and ``erf.hoc_crse_level = 0``; this
+writes ``/les_coarse_4x4``, ``/shoc_lev0``, ``/shoc_apriori``, and
+``HocShocCarried``.
+
+Example D: Combining Nested LES Resolution and Extra Filter Scales
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In Example C, adding ``erf.hoc_coarse_blocks = 8 16`` with the default
+``erf.hoc_shoc_apriori_all_blocks = false`` adds only LES coarse-grained moment
+groups (``/coarse_8x8``, ``/coarse_16x16`` on L2) without running extra SHOC drivers.
+Setting ``erf.hoc_shoc_apriori_all_blocks = true`` also runs independent *a priori*
+SHOC drivers on L2 at those extra filter scales:
+
+.. code-block:: text
+
+   erf.hoc_diag_levels = 1 2
+   erf.hoc_crse_level = 0
+   erf.hoc_coarse_blocks = 8 16
+   erf.hoc_shoc_apriori = true
+   erf.hoc_shoc_apriori_all_blocks = true
+
+   Outputs:
+     L1 (100 m) --[2x2]--> dx_eff=200 m : /shoc_apriori_lev1        (LES resolution)
+     L2 ( 50 m) --[4x4]--> dx_eff=200 m : /shoc_apriori_lev2        (LES resolution)
+     L2 ( 50 m) --[8x8]--> dx_eff=400 m : /shoc_apriori_lev2_8x8    (filter scale)
+     L2 ( 50 m) -[16x16]-> dx_eff=800 m : /shoc_apriori_lev2_16x16  (filter scale)
+
+NetCDF4 Metadata and Restart Checkpointing
+------------------------------------------
+
+Every SHOC NetCDF4 group records ``les_level``, ``dx_eff_m``, ``dy_eff_m``,
+``ref_ratio_x``, ``ref_ratio_y``, ``crse_ilo``, ``crse_jlo``, and ``margin_crse``
+as group attributes (and multi-level runs record ``les_levels`` as a global
+attribute).
+
+When ``erf.hoc_shoc_apriori_tke_source = shoc_carried``, each *a priori* SHOC driver
+writes its carried state into the native checkpoint directory (``HocShocCarried``,
+``HocShocCarried_lev<L>``, ``HocShocCarried_<N>x<N>``, or
+``HocShocCarried_lev<L>_<N>x<N>``). On restart into an existing ``erf.hoc_diag_file``,
+ERF validates all global/group attributes, coordinates, exact subgroup membership,
+and carried-state checkpoint presence **before** truncating any post-checkpoint
+records in the NetCDF4 file, aborting fail-closed if the configuration changed.
+
 .. _inputs-runtime-error-checking:
 
 Runtime Error Checking

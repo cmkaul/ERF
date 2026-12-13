@@ -60,14 +60,28 @@ struct HocConfig {
 
     // Multi-level nested SHOC vs. coarse-grained LES evaluation options
     int diag_level = 0;
+    int crse_level = -1; // -1 = auto ((diag_level > 0) ? diag_level - 1 : 0, or 0 for multi-level)
+    std::vector<int> diag_levels; // optional multi-level LES source list (mutually exclusive with explicit diag_level)
     int diag_margin = 0; // coarse-level cells to crop on each horizontal side
     bool shoc_compare = false;
     bool shoc_apriori = false;
+    bool shoc_apriori_all_blocks = false; // also evaluate a priori SHOC across extra hoc_coarse_blocks in nested runs
     std::string shoc_apriori_tke_source = "les_total"; // "les_total" or "shoc_carried"
 
     [[nodiscard]] bool enabled () const noexcept
     {
         return (diag_int > 0) || (diag_per > amrex::Real(0.0));
+    }
+
+    [[nodiscard]] std::vector<int> resolved_diag_levels () const
+    {
+        if (!diag_levels.empty()) { return diag_levels; }
+        return {diag_level};
+    }
+
+    [[nodiscard]] bool is_multi_level () const noexcept
+    {
+        return diag_levels.size() > 1;
     }
 };
 
@@ -125,6 +139,9 @@ struct HocShocColumnData {
     int ref_ratio_x = 1;
     int ref_ratio_y = 1;
     int margin_crse = 0;
+    int les_level = -1;
+    double dx_eff_m = 0.0;
+    double dy_eff_m = 0.0;
     bool include_tendencies = false;
     std::vector<double> zt;
     std::vector<double> zm;
@@ -249,6 +266,51 @@ HocConsistencySummary verify_coarse_decomposition (
     double rtol = 1.0e-10,
     double atol = 1.0e-12);
 
+struct HocAprioriTarget {
+    std::string key;
+    std::string shoc_group;
+    std::string les_group;
+    std::string chk_name;
+    int les_lev = 0;
+    int crse_lev = 0;
+    amrex::IntVect ref_ratio{1, 1, 1};
+    amrex::Box crse_box;
+    amrex::Box eval_box;
+    bool use_crse_geom = false;
+    double dx_eff_m = 0.0;
+    double dy_eff_m = 0.0;
+};
+
+struct HocExtraCoarseBlock {
+    std::string group_name;
+    int les_lev = 0;
+    int block_nx = 1;
+    int block_ny = 1;
+    amrex::Box eval_box;
+};
+
+struct HocEvaluationPlan {
+    int primary_les_lev = 0;
+    int crse_lev = 0;
+    std::vector<int> les_levels;
+    amrex::Box common_crse_box;
+    amrex::Box primary_eval_box;
+    amrex::IntVect primary_ref_ratio{1, 1, 1};
+    bool has_shoc_compare = false;
+    std::string shoc_compare_group = "shoc_lev0";
+    std::string crse_resolved_group = "shoc_lev0_resolved";
+    std::vector<HocAprioriTarget> apriori_targets;
+    std::vector<HocExtraCoarseBlock> extra_coarse_blocks;
+};
+
+//! Build validated multi-hop / multi-level / multi-filter-scale HOC evaluation plan.
+HocEvaluationPlan build_hoc_evaluation_plan (
+    const HocConfig& cfg,
+    int finest_level,
+    const amrex::Vector<amrex::Geometry>& geom,
+    const amrex::Vector<amrex::BoxArray>& grids,
+    const amrex::Vector<amrex::IntVect>& ref_ratios);
+
 #ifdef ERF_USE_NETCDF
 struct HocPreflightCoarseGroup {
     std::string name;
@@ -263,6 +325,9 @@ struct HocPreflightShocGroup {
     int ref_ratio_x = 1;
     int ref_ratio_y = 1;
     int margin_crse = 0;
+    int les_level = -1;
+    double dx_eff_m = 0.0;
+    double dy_eff_m = 0.0;
     bool include_tendencies = false;
     std::vector<double> x_blk;
     std::vector<double> y_blk;
@@ -275,6 +340,7 @@ struct HocPreflightSpec {
     std::vector<HocPreflightCoarseGroup> coarse_groups;
     std::vector<HocPreflightShocGroup> shoc_groups;
     bool has_crse_resolved = false;
+    std::string crse_resolved_group = "shoc_lev0_resolved";
 };
 
 //! Validate an existing HOC NetCDF4 file against expected schema, attributes, coordinates,
@@ -299,7 +365,8 @@ void write_hoc_netcdf (
     double restart_time,
     const std::map<std::string, std::string>& global_attrs,
     const std::vector<std::pair<std::string, HocShocColumnData>>& shoc_groups = {},
-    const HocSnapshotData* crse_resolved = nullptr);
+    const HocSnapshotData* crse_resolved = nullptr,
+    const std::string& crse_resolved_group = "shoc_lev0_resolved");
 #endif
 
 } // namespace hoc_diag

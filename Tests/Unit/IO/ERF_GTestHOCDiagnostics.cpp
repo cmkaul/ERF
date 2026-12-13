@@ -1093,7 +1093,7 @@ static void run_MMS_ShocAprioriDiagnosticAndNetCDFGroups ()
             bad_extra_grp.coarse_groups.push_back({"les_coarse_4x4", coarse_pair[0].second.x_blk, coarse_pair[0].second.y_blk});
             bad_extra_grp.shoc_groups.push_back({"shoc_lev0", shoc_lev0.crse_ilo, shoc_lev0.crse_jlo,
                                                  shoc_lev0.ref_ratio_x, shoc_lev0.ref_ratio_y,
-                                                 shoc_lev0.margin_crse, true,
+                                                 shoc_lev0.margin_crse, -1, 0.0, 0.0, true,
                                                  shoc_lev0.x_blk, shoc_lev0.y_blk});
             bad_extra_grp.has_crse_resolved = true;
             const std::string msg = erf_gtest::abort_message([&]() {
@@ -1264,5 +1264,427 @@ static void run_B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency ()
     }
 }
 TEST(HOCDiagnostics, B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency) { run_B2_B4_P2_IceFluxNaNAndUnitInvariantConsistency(); }
+
+static void run_MMS_MultiHopAndMultiLevelCoarseningPlanAndExactMeans ()
+{
+    // 3-level nested hierarchy: L0 (16x16x8, dx=200 m), L1 (ref 2x2x1, dx=100 m), L2 (ref 2x2x1, dx=50 m).
+    // L1 covers L0 [2..13, 2..13]; L2 covers L0 [4..11, 4..11].
+    const int nz = 8;
+    Vector<Geometry> geoms(3);
+    geoms[0] = make_periodic_geom(16, 16, nz, 200.0, 200.0, 50.0);
+    geoms[1] = make_periodic_geom(32, 32, nz, 100.0, 100.0, 50.0);
+    geoms[2] = make_periodic_geom(64, 64, nz,  50.0,  50.0, 50.0);
+
+    Vector<IntVect> rr{IntVect(2, 2, 1), IntVect(2, 2, 1)};
+    Vector<BoxArray> grids(3);
+    grids[0] = BoxArray(geoms[0].Domain());
+    grids[1] = BoxArray(Box(IntVect(4, 4, 0), IntVect(27, 27, nz - 1)));
+    grids[2] = BoxArray(Box(IntVect(16, 16, 0), IntVect(47, 47, nz - 1)));
+
+    // 1. Legacy 2-level backward compatibility (diag_level=1, auto crse_level=0)
+    {
+        HocConfig cfg;
+        cfg.diag_int = 4;
+        cfg.diag_level = 1;
+        cfg.shoc_compare = true;
+        cfg.shoc_apriori = true;
+        const auto plan = build_hoc_evaluation_plan(cfg, 2, geoms, grids, rr);
+        EXPECT_EQ(plan.primary_les_lev, 1);
+        EXPECT_EQ(plan.crse_lev, 0);
+        EXPECT_EQ(plan.shoc_compare_group, "shoc_lev0");
+        EXPECT_EQ(plan.crse_resolved_group, "shoc_lev0_resolved");
+        ASSERT_EQ(plan.apriori_targets.size(), 1u);
+        EXPECT_EQ(plan.apriori_targets[0].shoc_group, "shoc_apriori");
+        EXPECT_EQ(plan.apriori_targets[0].les_group, "les_coarse_2x2");
+        EXPECT_EQ(plan.apriori_targets[0].chk_name, "HocShocCarried");
+        EXPECT_EQ(plan.apriori_targets[0].ref_ratio, IntVect(2, 2, 1));
+    }
+
+    // 2. Multi-hop single-target (L2 -> L0 directly, cumulative ref_ratio = 4x4x1)
+    {
+        HocConfig cfg;
+        cfg.diag_int = 4;
+        cfg.diag_level = 2;
+        cfg.crse_level = 0;
+        cfg.diag_margin = 1;
+        cfg.shoc_compare = true;
+        cfg.shoc_apriori = true;
+        const auto plan = build_hoc_evaluation_plan(cfg, 2, geoms, grids, rr);
+        EXPECT_EQ(plan.primary_les_lev, 2);
+        EXPECT_EQ(plan.crse_lev, 0);
+        EXPECT_EQ(plan.common_crse_box, Box(IntVect(5, 5, 0), IntVect(10, 10, nz - 1)));
+        ASSERT_EQ(plan.apriori_targets.size(), 1u);
+        EXPECT_EQ(plan.apriori_targets[0].shoc_group, "shoc_apriori");
+        EXPECT_EQ(plan.apriori_targets[0].les_group, "les_coarse_4x4");
+        EXPECT_EQ(plan.apriori_targets[0].chk_name, "HocShocCarried");
+        EXPECT_EQ(plan.apriori_targets[0].ref_ratio, IntVect(4, 4, 1));
+        EXPECT_NEAR(plan.apriori_targets[0].dx_eff_m, 200.0, 1e-12);
+    }
+
+    // 3. Multi-level LES resolution study (diag_levels = {1, 2}, crse_level = 0, common L0 footprint)
+    {
+        HocConfig cfg;
+        cfg.diag_int = 4;
+        cfg.diag_levels = {1, 2};
+        cfg.crse_level = 0;
+        cfg.diag_margin = 1;
+        cfg.shoc_compare = true;
+        cfg.shoc_apriori = true;
+        const auto plan = build_hoc_evaluation_plan(cfg, 2, geoms, grids, rr);
+        EXPECT_EQ(plan.primary_les_lev, 2);
+        EXPECT_EQ(plan.crse_lev, 0);
+        const Box exp_crse(IntVect(5, 5, 0), IntVect(10, 10, nz - 1));
+        EXPECT_EQ(plan.common_crse_box, exp_crse);
+        ASSERT_EQ(plan.apriori_targets.size(), 2u);
+        EXPECT_EQ(plan.apriori_targets[0].les_lev, 1);
+        EXPECT_EQ(plan.apriori_targets[0].ref_ratio, IntVect(2, 2, 1));
+        EXPECT_EQ(plan.apriori_targets[0].crse_box, exp_crse);
+        EXPECT_EQ(plan.apriori_targets[0].shoc_group, "shoc_apriori_lev1");
+        EXPECT_EQ(plan.apriori_targets[0].les_group, "les_lev1_coarse_2x2");
+        EXPECT_EQ(plan.apriori_targets[0].chk_name, "HocShocCarried_lev1");
+        EXPECT_EQ(plan.apriori_targets[1].les_lev, 2);
+        EXPECT_EQ(plan.apriori_targets[1].ref_ratio, IntVect(4, 4, 1));
+        EXPECT_EQ(plan.apriori_targets[1].crse_box, exp_crse);
+        EXPECT_EQ(plan.apriori_targets[1].shoc_group, "shoc_apriori_lev2");
+        EXPECT_EQ(plan.apriori_targets[1].les_group, "les_lev2_coarse_4x4");
+        EXPECT_EQ(plan.apriori_targets[1].chk_name, "HocShocCarried_lev2");
+    }
+
+    // 4. Single-level multi-filter-scale plan (diag_level=0, coarse_blocks={4, 8})
+    {
+        HocConfig cfg;
+        cfg.diag_int = 4;
+        cfg.diag_level = 0;
+        cfg.shoc_apriori = true;
+        cfg.coarse_blocks = {4, 8};
+        const auto plan = build_hoc_evaluation_plan(cfg, 0, geoms, grids, {});
+        ASSERT_EQ(plan.apriori_targets.size(), 2u);
+        EXPECT_EQ(plan.apriori_targets[0].shoc_group, "shoc_apriori_4x4");
+        EXPECT_EQ(plan.apriori_targets[0].les_group, "les_coarse_4x4");
+        EXPECT_EQ(plan.apriori_targets[0].chk_name, "HocShocCarried_4x4");
+        EXPECT_NEAR(plan.apriori_targets[0].dx_eff_m, 800.0, 1e-12);
+        EXPECT_EQ(plan.apriori_targets[1].shoc_group, "shoc_apriori_8x8");
+        EXPECT_EQ(plan.apriori_targets[1].les_group, "les_coarse_8x8");
+        EXPECT_EQ(plan.apriori_targets[1].chk_name, "HocShocCarried_8x8");
+        EXPECT_NEAR(plan.apriori_targets[1].dx_eff_m, 1600.0, 1e-12);
+    }
+
+    // 5. Fail-closed checks: non-dividing coarse block & vertical refinement != 1
+    {
+        HocConfig bad_blk;
+        bad_blk.diag_int = 4;
+        bad_blk.diag_level = 0;
+        bad_blk.shoc_apriori = true;
+        bad_blk.coarse_blocks = {3};
+        EXPECT_NE(erf_gtest::abort_message([&]() {
+            (void)build_hoc_evaluation_plan(bad_blk, 0, geoms, grids, {});
+        }).find("evenly divide"), std::string::npos);
+
+        Vector<IntVect> bad_rr{IntVect(2, 2, 1), IntVect(2, 2, 2)};
+        HocConfig bad_z;
+        bad_z.diag_int = 4;
+        bad_z.diag_level = 2;
+        bad_z.crse_level = 0;
+        EXPECT_NE(erf_gtest::abort_message([&]() {
+            (void)build_hoc_evaluation_plan(bad_z, 2, geoms, grids, bad_rr);
+        }).find("ref_ratio_z"), std::string::npos);
+    }
+
+    // 6. Exact analytical MMS coarsening from both L1 (rr=2x2x1) and L2 (rr=4x4x1) onto
+    //    the identical L0 common_crse_box [5..10, 5..10, 0..7] on GPU.
+    const Box common_crse(IntVect(5, 5, 0), IntVect(10, 10, nz - 1));
+    auto copy_fab_to_host = [] (const FArrayBox& src) {
+        FArrayBox hfab(src.box(), src.nComp(), The_Pinned_Arena());
+        Gpu::dtoh_memcpy_async(hfab.dataPtr(), src.dataPtr(), src.nBytes());
+        Gpu::streamSynchronize();
+        return hfab;
+    };
+
+    auto check_level_coarsening = [&](int slev, const IntVect& rr_lv) {
+        BoxArray fba(grids[slev]);
+        fba.maxSize(IntVect(16, 16, nz));
+        DistributionMapping fdm(fba);
+        MultiFab fcons(fba, fdm, NVAR_max, 0);
+        MultiFab fxvel(amrex::convert(fba, IntVect(1, 0, 0)), fdm, 1, 0);
+        MultiFab fyvel(amrex::convert(fba, IntVect(0, 1, 0)), fdm, 1, 0);
+        MultiFab fzvel(amrex::convert(fba, IntVect(0, 0, 1)), fdm, 1, 0);
+        MultiFab fhfx3(amrex::convert(fba, IntVect(0, 0, 1)), fdm, 1, 0);
+        fcons.setVal(0.0); fxvel.setVal(0.0); fyvel.setVal(0.0); fzvel.setVal(0.0); fhfx3.setVal(0.0);
+
+        const int rx = rr_lv[0], ry = rr_lv[1];
+        for (MFIter mfi(fcons); mfi.isValid(); ++mfi) {
+            auto c = fcons.array(mfi);
+            ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                const int ci = i / rx;
+                const int cj = j / ry;
+                const int li = i - ci * rx;
+                const int lj = j - cj * ry;
+                // Zero-mean sub-block linear perturbation + exact coarse-cell polynomial
+                const double sub_x = static_cast<double>(2 * li - (rx - 1));
+                const double sub_y = static_cast<double>(2 * lj - (ry - 1));
+                c(i, j, k, Rho_comp)      = static_cast<Real>(1.1 + 0.01 * ci + 0.05 * sub_x);
+                c(i, j, k, RhoTheta_comp) = static_cast<Real>(330.0 + 1.5 * cj + 0.25 * sub_y);
+            });
+        }
+        for (MFIter mfi(fxvel); mfi.isValid(); ++mfi) {
+            auto u = fxvel.array(mfi);
+            ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                u(i, j, k) = static_cast<Real>(4.0 + 0.2 * k);
+            });
+        }
+        for (MFIter mfi(fhfx3); mfi.isValid(); ++mfi) {
+            auto h = fhfx3.array(mfi);
+            ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                const int ci = i / rx;
+                const int cj = j / ry;
+                h(i, j, k) = (k == 0) ? static_cast<Real>(0.02 * ci + 0.03 * cj) : Real(0.0);
+            });
+        }
+        Gpu::streamSynchronize();
+
+        auto cg = coarsen_les_state_to_crse_box(
+            common_crse, rr_lv, geoms[slev],
+            fcons, fxvel, fyvel, fzvel,
+            &fhfx3, nullptr, nullptr, nullptr,
+            nullptr, nullptr, nullptr, false,
+            /*has_crse_geom_override=*/true, &geoms[0]);
+
+        double max_rho_err = 0.0, max_rth_err = 0.0, max_u_err = 0.0, max_hfx_err = 0.0;
+        for (MFIter mfi(cg.cons); mfi.isValid(); ++mfi) {
+            const Box& bx = mfi.validbox();
+            const FArrayBox hc = copy_fab_to_host(cg.cons[mfi]);
+            const FArrayBox hu = copy_fab_to_host(cg.xvel[mfi]);
+            const FArrayBox hh = copy_fab_to_host(cg.hfx3[mfi]);
+            const auto c = hc.const_array();
+            const auto u = hu.const_array();
+            const auto h = hh.const_array();
+            const auto lo = lbound(bx), hi = ubound(bx);
+            for (int k = lo.z; k <= hi.z; ++k) {
+                for (int j = lo.y; j <= hi.y; ++j) {
+                    for (int i = lo.x; i <= hi.x; ++i) {
+                        max_rho_err = std::max(max_rho_err, std::abs(static_cast<double>(c(i, j, k, Rho_comp)) - (1.1 + 0.01 * i)));
+                        max_rth_err = std::max(max_rth_err, std::abs(static_cast<double>(c(i, j, k, RhoTheta_comp)) - (330.0 + 1.5 * j)));
+                        max_u_err   = std::max(max_u_err,   std::abs(static_cast<double>(u(i, j, k)) - (4.0 + 0.2 * k)));
+                        if (k == 0) {
+                            max_hfx_err = std::max(max_hfx_err, std::abs(static_cast<double>(h(i, j, 0)) - (0.02 * i + 0.03 * j)));
+                        }
+                    }
+                }
+            }
+        }
+        ParallelAllReduce::Max<double>(max_rho_err, ParallelDescriptor::Communicator());
+        ParallelAllReduce::Max<double>(max_rth_err, ParallelDescriptor::Communicator());
+        ParallelAllReduce::Max<double>(max_u_err,   ParallelDescriptor::Communicator());
+        ParallelAllReduce::Max<double>(max_hfx_err, ParallelDescriptor::Communicator());
+        EXPECT_LT(max_rho_err, 1e-12) << "lev=" << slev;
+        EXPECT_LT(max_rth_err, 1e-11) << "lev=" << slev;
+        EXPECT_LT(max_u_err,   1e-12) << "lev=" << slev;
+        EXPECT_LT(max_hfx_err, 1e-13) << "lev=" << slev;
+    };
+
+    check_level_coarsening(1, IntVect(2, 2, 1));
+    check_level_coarsening(2, IntVect(4, 4, 1));
+}
+TEST(HOCDiagnostics, MMS_MultiHopAndMultiLevelCoarseningPlanAndExactMeans) { run_MMS_MultiHopAndMultiLevelCoarseningPlanAndExactMeans(); }
+
+static void run_MMS_MultiFilterScaleAprioriShocDriversAndIndependentCarry ()
+{
+    // Single-level 16x16x12 LES (dx=50 m) evaluated across two filter scales B=4 (dx_eff=200 m)
+    // and B=8 (dx_eff=400 m) using two independent ShocDriver instances.
+    const int nx = 16, ny = 16, nz = 12;
+    const double dx = 50.0, dy = 50.0, dz = 100.0;
+    Geometry geom = make_periodic_geom(nx, ny, nz, dx, dy, dz);
+    auto mi = MoistureComponentIndices::from_moisture_model(MoistureType::SAM_NoIce);
+
+    BoxArray ba;
+    DistributionMapping dm;
+    MultiFab cons, xvel, yvel, zvel;
+    allocate_test_mfs(geom, 8, NVAR_max, ba, dm, cons, xvel, yvel, zvel);
+    MultiFab hfx3(amrex::convert(ba, IntVect(0, 0, 1)), dm, 1, 0);
+    MultiFab q1fx3(amrex::convert(ba, IntVect(0, 0, 1)), dm, 1, 0);
+    hfx3.setVal(0.05);
+    q1fx3.setVal(2.0e-5);
+
+    const double kx = 2.0 * kPi / static_cast<double>(nx);
+    for (MFIter mfi(cons); mfi.isValid(); ++mfi) {
+        auto c = cons.array(mfi);
+        ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            const double z = (k + 0.5) * dz;
+            const double rho = 1.15 * std::exp(-z / 9500.0);
+            const double th = 299.0 + 0.0025 * z + 0.3 * std::sin(kx * i);
+            const double qv = std::max(0.003, 0.014 - 4.0e-6 * z);
+            const double qc = (k >= 6 && k <= 8) ? 2.5e-4 : 0.0;
+            c(i, j, k, Rho_comp)      = static_cast<Real>(rho);
+            c(i, j, k, RhoTheta_comp) = static_cast<Real>(rho * th);
+            c(i, j, k, RhoKE_comp)    = static_cast<Real>(rho * 0.45);
+            c(i, j, k, mi.qv)         = static_cast<Real>(rho * qv);
+            c(i, j, k, mi.qc)         = static_cast<Real>(rho * qc);
+        });
+    }
+    for (MFIter mfi(xvel); mfi.isValid(); ++mfi) {
+        auto u = xvel.array(mfi);
+        ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            u(i, j, k) = static_cast<Real>(5.0 + 0.1 * k);
+        });
+    }
+    for (MFIter mfi(zvel); mfi.isValid(); ++mfi) {
+        auto w = zvel.array(mfi);
+        ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            w(i, j, k) = (k == 0 || k == nz) ? Real(0.0) : static_cast<Real>(0.6 * std::sin(kx * i));
+        });
+    }
+    Gpu::streamSynchronize();
+
+    Vector<Real> zlevs(nz + 1);
+    for (int k = 0; k <= nz; ++k) { zlevs[k] = static_cast<Real>(k * dz); }
+
+    auto dom = compute_hoc_snapshot(60.0, geom, zlevs, cons, xvel, yvel, zvel,
+                                    nullptr, mi, true, true, 0, 0);
+    ASSERT_TRUE(verify_hoc_consistency(dom).all_passed);
+
+    HocConfig cfg;
+    cfg.diag_int = 4;
+    cfg.diag_level = 0;
+    cfg.shoc_apriori = true;
+    cfg.coarse_blocks = {4, 8};
+    Vector<Geometry> geoms{geom};
+    Vector<BoxArray> grids{ba};
+    const auto plan = build_hoc_evaluation_plan(cfg, 0, geoms, grids, {});
+    ASSERT_EQ(plan.apriori_targets.size(), 2u);
+
+    std::vector<std::pair<std::string, HocSnapshotData>> coarse_list;
+    std::vector<std::pair<std::string, HocShocColumnData>> shoc_groups;
+    std::map<std::string, std::unique_ptr<ShocDriver>> drivers;
+    std::map<std::string, CoarsenedLesState> cg_states;
+
+    for (const auto& tgt : plan.apriori_targets) {
+        auto blk = compute_hoc_snapshot(60.0, geom, zlevs, cons, xvel, yvel, zvel,
+                                        nullptr, mi, true, true,
+                                        tgt.ref_ratio[0], tgt.ref_ratio[1]);
+        ASSERT_TRUE(verify_hoc_consistency(blk).all_passed);
+        ASSERT_TRUE(verify_coarse_decomposition(dom, blk).all_passed);
+
+        auto cg = coarsen_les_state_to_crse_box(
+            tgt.crse_box, tgt.ref_ratio, geom, cons, xvel, yvel, zvel,
+            &hfx3, &q1fx3, nullptr, nullptr, nullptr, nullptr, &blk,
+            /*seed_tke_from_les=*/true, false, nullptr);
+        EXPECT_NEAR(static_cast<double>(cg.crse_geom.CellSize(0)), tgt.dx_eff_m, 1e-12);
+        EXPECT_NEAR(static_cast<double>(cg.crse_geom.CellSize(1)), tgt.dy_eff_m, 1e-12);
+
+        auto drv = std::make_unique<ShocDriver>(0, mi);
+        drv->evaluate_diagnostic(
+            cg.cons, cg.xvel, cg.yvel, cg.zvel,
+            nullptr, nullptr, &cg.hfx3, &cg.q1fx3, &cg.wthv_seed,
+            cg.z_phys_nd, cg.crse_geom, 10.0, /*use_external_wthv_seed=*/false);
+
+        auto sh = extract_shoc_column_data(
+            60.0, tgt.crse_box, cg.crse_geom, zlevs,
+            cg.cons, cg.xvel, cg.yvel, cg.zvel, *drv, mi, true,
+            tgt.ref_ratio[0], tgt.ref_ratio[1], 0, true);
+        sh.les_level = tgt.les_lev;
+        sh.dx_eff_m  = tgt.dx_eff_m;
+        sh.dy_eff_m  = tgt.dy_eff_m;
+
+        coarse_list.emplace_back(tgt.les_group, std::move(blk));
+        shoc_groups.emplace_back(tgt.shoc_group, std::move(sh));
+        drivers[tgt.chk_name] = std::move(drv);
+        cg_states.emplace(tgt.chk_name, std::move(cg));
+    }
+
+    EXPECT_EQ(shoc_groups[0].second.nbx, 4);
+    EXPECT_EQ(shoc_groups[1].second.nbx, 2);
+
+    // Independent carried-state checkpoint round-trip for both filter scales
+    for (const auto& tgt : plan.apriori_targets) {
+        const std::string chk_path = (std::filesystem::temp_directory_path()
+            / ("erf_gtest_" + tgt.chk_name + "_" + std::to_string(ParallelDescriptor::NProcs()))).string();
+        drivers[tgt.chk_name]->write_carried_state_checkpoint(chk_path);
+        ParallelDescriptor::Barrier();
+
+        ShocDriver restored(0, mi);
+        ASSERT_TRUE(restored.read_carried_state_checkpoint(chk_path));
+        auto& cg = cg_states.at(tgt.chk_name);
+        cg.cons.setVal(Real(0.0), RhoKE_comp, 1);
+
+        drivers[tgt.chk_name]->evaluate_diagnostic(
+            cg.cons, cg.xvel, cg.yvel, cg.zvel,
+            nullptr, nullptr, &cg.hfx3, &cg.q1fx3, nullptr,
+            cg.z_phys_nd, cg.crse_geom, 10.0, false);
+        restored.evaluate_diagnostic(
+            cg.cons, cg.xvel, cg.yvel, cg.zvel,
+            nullptr, nullptr, &cg.hfx3, &cg.q1fx3, nullptr,
+            cg.z_phys_nd, cg.crse_geom, 10.0, false);
+
+        MultiFab diff(cg.ba, cg.dm, 1, 0);
+        MultiFab::Copy(diff, drivers[tgt.chk_name]->w_sec_diagnostics(), 0, 0, 1, 0);
+        MultiFab::Subtract(diff, restored.w_sec_diagnostics(), 0, 0, 1, 0);
+        EXPECT_DOUBLE_EQ(diff.norm0(), Real(0.0)) << tgt.chk_name;
+
+        ParallelDescriptor::Barrier();
+        if (ParallelDescriptor::IOProcessor()) {
+            std::error_code ec;
+            std::filesystem::remove(chk_path + "_H", ec);
+            for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::temp_directory_path(), ec)) {
+                if (entry.path().filename().string().rfind("erf_gtest_" + tgt.chk_name + "_", 0) == 0) {
+                    std::filesystem::remove(entry.path(), ec);
+                }
+            }
+        }
+    }
+
+#ifdef ERF_USE_NETCDF
+    const std::string nc_path = (std::filesystem::temp_directory_path()
+        / ("erf_gtest_hoc_multiscale_" + std::to_string(ParallelDescriptor::NProcs()) + ".nc")).string();
+    std::map<std::string, std::string> gattrs{
+        {"nx", "16"}, {"ny", "16"}, {"nz", "12"},
+        {"les_level", "0"}, {"crse_level", "0"},
+        {"shoc_apriori_tke_source", "shoc_carried"}
+    };
+    write_hoc_netcdf(nc_path, dom, coarse_list, true, false, 0.0, gattrs, shoc_groups, nullptr);
+    ParallelDescriptor::Barrier();
+
+    if (ParallelDescriptor::IOProcessor()) {
+        int ncid = -1;
+        ASSERT_EQ(nc_open(nc_path.c_str(), NC_NOWRITE, &ncid), NC_NOERR);
+        for (const char* gname : {"les_coarse_4x4", "les_coarse_8x8", "shoc_apriori_4x4", "shoc_apriori_8x8"}) {
+            int gid = -1;
+            ASSERT_EQ(nc_inq_ncid(ncid, gname, &gid), NC_NOERR) << "missing " << gname;
+        }
+        int g4 = -1, g8 = -1;
+        ASSERT_EQ(nc_inq_ncid(ncid, "shoc_apriori_4x4", &g4), NC_NOERR);
+        ASSERT_EQ(nc_inq_ncid(ncid, "shoc_apriori_8x8", &g8), NC_NOERR);
+        double dx4 = 0.0, dx8 = 0.0;
+        ASSERT_EQ(nc_get_att_double(g4, NC_GLOBAL, "dx_eff_m", &dx4), NC_NOERR);
+        ASSERT_EQ(nc_get_att_double(g8, NC_GLOBAL, "dx_eff_m", &dx8), NC_NOERR);
+        EXPECT_NEAR(dx4, 200.0, 1e-12);
+        EXPECT_NEAR(dx8, 400.0, 1e-12);
+        nc_close(ncid);
+
+        // Preflight must reject dx_eff_m mismatch before restart truncation
+        HocPreflightSpec bad_dx;
+        bad_dx.zt = dom.zt;
+        bad_dx.zm = dom.zm;
+        bad_dx.global_attrs = gattrs;
+        for (const auto& cg : coarse_list) {
+            bad_dx.coarse_groups.push_back({cg.first, cg.second.x_blk, cg.second.y_blk});
+        }
+        for (const auto& sh : shoc_groups) {
+            bad_dx.shoc_groups.push_back({sh.first, sh.second.crse_ilo, sh.second.crse_jlo,
+                                          sh.second.ref_ratio_x, sh.second.ref_ratio_y,
+                                          sh.second.margin_crse, sh.second.les_level,
+                                          sh.second.dx_eff_m, sh.second.dy_eff_m, true,
+                                          sh.second.x_blk, sh.second.y_blk});
+        }
+        bad_dx.shoc_groups[0].dx_eff_m = 999.0;
+        EXPECT_NE(erf_gtest::abort_message([&]() {
+            validate_hoc_netcdf_preflight(nc_path, bad_dx);
+        }).find("dx_eff_m"), std::string::npos);
+
+        std::remove(nc_path.c_str());
+    }
+    ParallelDescriptor::Barrier();
+#endif
+}
+TEST(HOCDiagnostics, MMS_MultiFilterScaleAprioriShocDriversAndIndependentCarry) { run_MMS_MultiFilterScaleAprioriShocDriversAndIndependentCarry(); }
 
 } // anonymous namespace

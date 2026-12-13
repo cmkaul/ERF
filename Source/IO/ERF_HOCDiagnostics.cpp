@@ -2525,6 +2525,17 @@ void define_shoc_group_vars (
     put_iatt("ref_ratio_x", shoc.ref_ratio_x);
     put_iatt("ref_ratio_y", shoc.ref_ratio_y);
     put_iatt("margin_crse", shoc.margin_crse);
+    if (shoc.les_level >= 0) {
+        put_iatt("les_level", shoc.les_level);
+    }
+    if (shoc.dx_eff_m > 0.0) {
+        const double v = shoc.dx_eff_m;
+        nc_check(nc_put_att_double(grp_id, NC_GLOBAL, "dx_eff_m", NC_DOUBLE, 1, &v), "shoc att dx_eff_m");
+    }
+    if (shoc.dy_eff_m > 0.0) {
+        const double v = shoc.dy_eff_m;
+        nc_check(nc_put_att_double(grp_id, NC_GLOBAL, "dy_eff_m", NC_DOUBLE, 1, &v), "shoc att dy_eff_m");
+    }
 
     std::map<std::string, const HocShocVarMeta*> meta_map;
     for (const auto& m : shoc_column_catalog()) { meta_map[m.name] = &m; }
@@ -2669,6 +2680,7 @@ void create_hoc_netcdf_schema (
     const std::vector<std::pair<std::string, HocSnapshotData>>& coarse_res,
     const std::vector<std::pair<std::string, HocShocColumnData>>& shoc_groups,
     const HocSnapshotData* crse_resolved,
+    const std::string& crse_resolved_group,
     const std::map<std::string, std::string>& global_attrs,
     int& ncid_out)
 {
@@ -2718,7 +2730,7 @@ void create_hoc_netcdf_schema (
 
     if (crse_resolved != nullptr) {
         int grp_id = -1;
-        nc_check(nc_def_grp(ncid_out, "shoc_lev0_resolved", &grp_id), "def_grp shoc_lev0_resolved");
+        nc_check(nc_def_grp(ncid_out, crse_resolved_group.c_str(), &grp_id), "def_grp " + crse_resolved_group);
         define_hoc_group_vars(grp_id, dim_time, dim_zt, dim_zm, false, 1, 1, *crse_resolved);
     }
 
@@ -2974,7 +2986,7 @@ void validate_hoc_preflight_ncid (
     std::map<std::string, bool> expected_grps;
     for (const auto& cg : spec.coarse_groups) { expected_grps[cg.name] = true; }
     for (const auto& sh : spec.shoc_groups)   { expected_grps[sh.name] = true; }
-    if (spec.has_crse_resolved)               { expected_grps["shoc_lev0_resolved"] = true; }
+    if (spec.has_crse_resolved)               { expected_grps[spec.crse_resolved_group] = true; }
 
     int ngrps = 0;
     nc_check(nc_inq_grps(ncid, &ngrps, nullptr), "validate inq_grps count");
@@ -3031,6 +3043,23 @@ void validate_hoc_preflight_ncid (
         check_iatt("ref_ratio_x", sh.ref_ratio_x);
         check_iatt("ref_ratio_y", sh.ref_ratio_y);
         check_iatt("margin_crse", sh.margin_crse);
+        if (sh.les_level >= 0) {
+            check_iatt("les_level", sh.les_level);
+        }
+        auto check_datt = [&](const char* k, double expected_val) {
+            double val = 0.0;
+            const double scale = std::max(1.0, std::abs(expected_val));
+            if (nc_get_att_double(gid, NC_GLOBAL, k, &val) != NC_NOERR ||
+                std::abs(val - expected_val) > 1.0e-7 * scale) {
+                nc_close(ncid);
+                amrex::Abort("HOCDiagnostics: group '" + sh.name + "' attribute '" + std::string(k)
+                             + "' mismatch in '" + filename + "' (file=" + std::to_string(val)
+                             + ", current=" + std::to_string(expected_val)
+                             + "); specify a new erf.hoc_diag_file.");
+            }
+        };
+        if (sh.dx_eff_m > 0.0) { check_datt("dx_eff_m", sh.dx_eff_m); }
+        if (sh.dy_eff_m > 0.0) { check_datt("dy_eff_m", sh.dy_eff_m); }
         validate_coord_var(ncid, gid, "x_blk", sh.x_blk, filename, sh.name);
         validate_coord_var(ncid, gid, "y_blk", sh.y_blk, filename, sh.name);
         verify_group_vars_shoc(gid, sh.name, sh.include_tendencies);
@@ -3038,12 +3067,13 @@ void validate_hoc_preflight_ncid (
 
     if (spec.has_crse_resolved) {
         int gid = -1;
-        if (nc_inq_ncid(ncid, "shoc_lev0_resolved", &gid) != NC_NOERR) {
+        if (nc_inq_ncid(ncid, spec.crse_resolved_group.c_str(), &gid) != NC_NOERR) {
             nc_close(ncid);
             amrex::Abort("HOCDiagnostics: existing file '" + filename
-                         + "' is missing group 'shoc_lev0_resolved'; specify a new erf.hoc_diag_file.");
+                         + "' is missing group '" + spec.crse_resolved_group
+                         + "'; specify a new erf.hoc_diag_file.");
         }
-        verify_group_vars_hoc(gid, "shoc_lev0_resolved", /*is_coarse=*/false);
+        verify_group_vars_hoc(gid, spec.crse_resolved_group, /*is_coarse=*/false);
     }
 }
 
@@ -3054,6 +3084,7 @@ void validate_existing_hoc_netcdf (
     const std::vector<std::pair<std::string, HocSnapshotData>>& coarse_res,
     const std::vector<std::pair<std::string, HocShocColumnData>>& shoc_groups,
     const HocSnapshotData* crse_resolved,
+    const std::string& crse_resolved_group,
     const std::map<std::string, std::string>& global_attrs)
 {
     HocPreflightSpec spec;
@@ -3067,10 +3098,12 @@ void validate_existing_hoc_netcdf (
         const bool inc_tends = (sh.second.vars_zt.count("theta_tend") > 0);
         spec.shoc_groups.push_back({sh.first, sh.second.crse_ilo, sh.second.crse_jlo,
                                     sh.second.ref_ratio_x, sh.second.ref_ratio_y,
-                                    sh.second.margin_crse, inc_tends,
+                                    sh.second.margin_crse, sh.second.les_level,
+                                    sh.second.dx_eff_m, sh.second.dy_eff_m, inc_tends,
                                     sh.second.x_blk, sh.second.y_blk});
     }
     spec.has_crse_resolved = (crse_resolved != nullptr);
+    spec.crse_resolved_group = crse_resolved_group;
     validate_hoc_preflight_ncid(ncid, filename, spec);
 }
 
@@ -3144,7 +3177,8 @@ void write_hoc_netcdf (
     double restart_time,
     const std::map<std::string, std::string>& global_attrs,
     const std::vector<std::pair<std::string, HocShocColumnData>>& shoc_groups,
-    const HocSnapshotData* crse_resolved)
+    const HocSnapshotData* crse_resolved,
+    const std::string& crse_resolved_group)
 {
     if (!amrex::ParallelDescriptor::IOProcessor()) { return; }
 
@@ -3157,12 +3191,13 @@ void write_hoc_netcdf (
 
     if (do_create) {
         create_hoc_netcdf_schema(filename, domain_res, coarse_res, shoc_groups,
-                                 crse_resolved, global_attrs, ncid);
+                                 crse_resolved, crse_resolved_group, global_attrs, ncid);
         rec_idx = 0;
     } else {
         nc_check(nc_open(filename.c_str(), NC_WRITE, &ncid), "nc_open " + filename);
         validate_existing_hoc_netcdf(
-            ncid, filename, domain_res, coarse_res, shoc_groups, crse_resolved, global_attrs);
+            ncid, filename, domain_res, coarse_res, shoc_groups,
+            crse_resolved, crse_resolved_group, global_attrs);
         int dim_time = -1;
         nc_check(nc_inq_dimid(ncid, "time", &dim_time), "inq_dimid time");
         size_t n_existing = 0;
@@ -3185,7 +3220,7 @@ void write_hoc_netcdf (
                 const std::string tmp_path = filename + ".restart_tmp";
                 int dst_ncid = -1;
                 create_hoc_netcdf_schema(tmp_path, domain_res, coarse_res, shoc_groups,
-                                         crse_resolved, global_attrs, dst_ncid);
+                                         crse_resolved, crse_resolved_group, global_attrs, dst_ncid);
                 if (keep > 0) {
                     int dst_vt = -1;
                     nc_check(nc_inq_varid(dst_ncid, "time", &dst_vt), "inq dst time");
@@ -3206,8 +3241,8 @@ void write_hoc_netcdf (
                     }
                     if (crse_resolved != nullptr) {
                         int sg = -1, dg = -1;
-                        nc_check(nc_inq_ncid(ncid, "shoc_lev0_resolved", &sg), "copy inq src shoc_lev0_resolved");
-                        nc_check(nc_inq_ncid(dst_ncid, "shoc_lev0_resolved", &dg), "copy inq dst shoc_lev0_resolved");
+                        nc_check(nc_inq_ncid(ncid, crse_resolved_group.c_str(), &sg), "copy inq src " + crse_resolved_group);
+                        nc_check(nc_inq_ncid(dst_ncid, crse_resolved_group.c_str(), &dg), "copy inq dst " + crse_resolved_group);
                         copy_hoc_group_prefix(sg, dg, keep, false, *crse_resolved);
                     }
                 }
@@ -3243,7 +3278,7 @@ void write_hoc_netcdf (
     }
     if (crse_resolved != nullptr) {
         int grp_id = -1;
-        nc_check(nc_inq_ncid(ncid, "shoc_lev0_resolved", &grp_id), "inq_ncid shoc_lev0_resolved");
+        nc_check(nc_inq_ncid(ncid, crse_resolved_group.c_str(), &grp_id), "inq_ncid " + crse_resolved_group);
         write_hoc_group_record(grp_id, rec_idx, false, *crse_resolved);
     }
 
@@ -3251,6 +3286,228 @@ void write_hoc_netcdf (
     nc_check(nc_close(ncid), "nc_close");
 }
 #endif
+
+HocEvaluationPlan build_hoc_evaluation_plan (
+    const HocConfig& cfg,
+    int finest_level,
+    const amrex::Vector<amrex::Geometry>& geom,
+    const amrex::Vector<amrex::BoxArray>& grids,
+    const amrex::Vector<amrex::IntVect>& ref_ratios)
+{
+    HocEvaluationPlan plan;
+    plan.les_levels = cfg.resolved_diag_levels();
+    if (plan.les_levels.empty()) {
+        amrex::Abort("HOCDiagnostics: no diagnostic levels configured");
+    }
+    std::sort(plan.les_levels.begin(), plan.les_levels.end());
+    for (size_t i = 0; i < plan.les_levels.size(); ++i) {
+        const int lv = plan.les_levels[i];
+        if (lv < 0 || lv > finest_level) {
+            amrex::Abort("HOCDiagnostics: diagnostic level " + std::to_string(lv)
+                         + " out of range [0, " + std::to_string(finest_level) + "]");
+        }
+        if (i > 0 && lv == plan.les_levels[i - 1]) {
+            amrex::Abort("HOCDiagnostics: duplicate diagnostic level " + std::to_string(lv));
+        }
+    }
+
+    const bool multi_level = (plan.les_levels.size() > 1);
+    if (multi_level && plan.les_levels.front() == 0) {
+        amrex::Abort("HOCDiagnostics: erf.hoc_diag_levels with multiple levels requires all levels > 0");
+    }
+
+    plan.primary_les_lev = plan.les_levels.back();
+    const bool is_nested = (plan.les_levels.front() > 0);
+    if (cfg.crse_level >= 0) {
+        plan.crse_lev = cfg.crse_level;
+    } else if (multi_level) {
+        plan.crse_lev = 0;
+    } else {
+        plan.crse_lev = (plan.primary_les_lev > 0) ? (plan.primary_les_lev - 1) : 0;
+    }
+
+    if (is_nested && (plan.crse_lev < 0 || plan.crse_lev >= plan.les_levels.front())) {
+        amrex::Abort("HOCDiagnostics: erf.hoc_crse_level=" + std::to_string(plan.crse_lev)
+                     + " must be in [0, " + std::to_string(plan.les_levels.front() - 1) + "]");
+    }
+    if (!is_nested && plan.crse_lev != 0) {
+        amrex::Abort("HOCDiagnostics: erf.hoc_crse_level must be 0 when evaluating level 0");
+    }
+
+    auto cumulative_ref_ratio = [&](int clev, int flev) -> amrex::IntVect {
+        amrex::IntVect rr(1, 1, 1);
+        for (int l = clev; l < flev; ++l) {
+            if (l < 0 || l >= static_cast<int>(ref_ratios.size())) {
+                amrex::Abort("HOCDiagnostics: missing refRatio for level " + std::to_string(l));
+            }
+            rr *= ref_ratios[l];
+        }
+        return rr;
+    };
+
+    plan.shoc_compare_group = "shoc_lev" + std::to_string(plan.crse_lev);
+    plan.crse_resolved_group = "shoc_lev" + std::to_string(plan.crse_lev) + "_resolved";
+    plan.has_shoc_compare = cfg.shoc_compare;
+
+    if (is_nested) {
+        plan.primary_ref_ratio = cumulative_ref_ratio(plan.crse_lev, plan.primary_les_lev);
+        if (plan.primary_ref_ratio[2] != 1) {
+            amrex::Abort("HOCDiagnostics: nested HOC evaluation requires cumulative ref_ratio_z == 1 (got "
+                         + std::to_string(plan.primary_ref_ratio[2]) + ")");
+        }
+        amrex::Box fine_min = grids[plan.primary_les_lev].minimalBox();
+        plan.common_crse_box = amrex::coarsen(fine_min, plan.primary_ref_ratio);
+        if (cfg.diag_margin > 0) {
+            plan.common_crse_box.grow(amrex::IntVect(-cfg.diag_margin, -cfg.diag_margin, 0));
+        }
+        if (plan.common_crse_box.isEmpty()) {
+            amrex::Abort("HOCDiagnostics: erf.hoc_diag_margin=" + std::to_string(cfg.diag_margin)
+                         + " leaves empty coarse evaluation box");
+        }
+        plan.primary_eval_box = amrex::refine(plan.common_crse_box, plan.primary_ref_ratio);
+
+        // Verify every requested LES level covers common_crse_box refined to that level
+        for (int lv : plan.les_levels) {
+            const amrex::IntVect rr_lv = cumulative_ref_ratio(plan.crse_lev, lv);
+            if (rr_lv[2] != 1) {
+                amrex::Abort("HOCDiagnostics: level " + std::to_string(lv)
+                             + " has cumulative ref_ratio_z != 1 relative to crse_level="
+                             + std::to_string(plan.crse_lev));
+            }
+            const amrex::Box eb_lv = amrex::refine(plan.common_crse_box, rr_lv);
+            if (!grids[lv].contains(eb_lv)) {
+                amrex::Abort("HOCDiagnostics: level " + std::to_string(lv)
+                             + " grids do not fully cover the common evaluation footprint");
+            }
+        }
+    } else {
+        plan.primary_eval_box = geom[0].Domain();
+        if (cfg.diag_margin > 0) {
+            plan.primary_eval_box.grow(amrex::IntVect(-cfg.diag_margin, -cfg.diag_margin, 0));
+            if (plan.primary_eval_box.isEmpty()) {
+                amrex::Abort("HOCDiagnostics: erf.hoc_diag_margin leaves empty evaluation box");
+            }
+        }
+        plan.common_crse_box = plan.primary_eval_box;
+    }
+
+    auto make_filter_scale_target = [&](int les_lev, const amrex::Box& eval_box, int blk,
+                                        bool legacy_single_name, bool prefix_with_level,
+                                        bool use_les_coarse_name) -> HocAprioriTarget {
+        const amrex::Box& dom = geom[les_lev].Domain();
+        if (blk <= 0 ||
+            dom.length(0) % blk != 0 || dom.length(1) % blk != 0 ||
+            eval_box.smallEnd(0) % blk != 0 || eval_box.smallEnd(1) % blk != 0 ||
+            eval_box.length(0) % blk != 0 || eval_box.length(1) % blk != 0) {
+            amrex::Abort("HOCDiagnostics: hoc_coarse_blocks entry " + std::to_string(blk)
+                         + " must evenly divide level " + std::to_string(les_lev)
+                         + " domain and aligned eval_box extents/offsets");
+        }
+        HocAprioriTarget t;
+        t.les_lev = les_lev;
+        t.crse_lev = plan.crse_lev;
+        t.ref_ratio = amrex::IntVect(blk, blk, 1);
+        t.eval_box = eval_box;
+        t.crse_box = amrex::coarsen(eval_box, t.ref_ratio);
+        t.use_crse_geom = false;
+        t.dx_eff_m = static_cast<double>(geom[les_lev].CellSize(0)) * static_cast<double>(blk);
+        t.dy_eff_m = static_cast<double>(geom[les_lev].CellSize(1)) * static_cast<double>(blk);
+        const std::string btag = std::to_string(blk) + "x" + std::to_string(blk);
+        if (legacy_single_name) {
+            t.key        = "default";
+            t.shoc_group = "shoc_apriori";
+            t.les_group  = "les_coarse_" + btag;
+            t.chk_name   = "HocShocCarried";
+        } else if (prefix_with_level) {
+            t.key        = "lev" + std::to_string(les_lev) + "_" + btag;
+            t.shoc_group = "shoc_apriori_lev" + std::to_string(les_lev) + "_" + btag;
+            t.les_group  = "coarse_" + btag;
+            t.chk_name   = "HocShocCarried_lev" + std::to_string(les_lev) + "_" + btag;
+        } else {
+            t.key        = btag;
+            t.shoc_group = "shoc_apriori_" + btag;
+            t.les_group  = (use_les_coarse_name ? "les_coarse_" : "coarse_") + btag;
+            t.chk_name   = "HocShocCarried_" + btag;
+        }
+        return t;
+    };
+
+    const bool need_aligned = cfg.shoc_compare || cfg.shoc_apriori;
+    if (is_nested) {
+        if (need_aligned) {
+            for (int lv : plan.les_levels) {
+                const amrex::IntVect rr_lv = cumulative_ref_ratio(plan.crse_lev, lv);
+                const std::string rtag = std::to_string(rr_lv[0]) + "x" + std::to_string(rr_lv[1]);
+                HocAprioriTarget t;
+                t.les_lev = lv;
+                t.crse_lev = plan.crse_lev;
+                t.ref_ratio = rr_lv;
+                t.crse_box = plan.common_crse_box;
+                t.eval_box = amrex::refine(plan.common_crse_box, rr_lv);
+                t.use_crse_geom = true;
+                t.dx_eff_m = static_cast<double>(geom[plan.crse_lev].CellSize(0));
+                t.dy_eff_m = static_cast<double>(geom[plan.crse_lev].CellSize(1));
+                if (!multi_level) {
+                    t.key        = "default";
+                    t.shoc_group = "shoc_apriori";
+                    t.les_group  = "les_coarse_" + rtag;
+                    t.chk_name   = "HocShocCarried";
+                } else {
+                    t.key        = "lev" + std::to_string(lv);
+                    t.shoc_group = "shoc_apriori_lev" + std::to_string(lv);
+                    t.les_group  = "les_lev" + std::to_string(lv) + "_coarse_" + rtag;
+                    t.chk_name   = "HocShocCarried_lev" + std::to_string(lv);
+                }
+                plan.apriori_targets.push_back(std::move(t));
+            }
+        }
+        for (int blk : cfg.coarse_blocks) {
+            if (need_aligned && !multi_level &&
+                blk == plan.primary_ref_ratio[0] && blk == plan.primary_ref_ratio[1]) {
+                continue; // already covered as les_coarse_<rx>x<ry>
+            }
+            if (cfg.shoc_apriori && cfg.shoc_apriori_all_blocks) {
+                plan.apriori_targets.push_back(make_filter_scale_target(
+                    plan.primary_les_lev, plan.primary_eval_box, blk,
+                    /*legacy_single_name=*/false,
+                    /*prefix_with_level=*/true,
+                    /*use_les_coarse_name=*/false));
+            } else {
+                plan.extra_coarse_blocks.push_back({
+                    "coarse_" + std::to_string(blk) + "x" + std::to_string(blk),
+                    plan.primary_les_lev, blk, blk, plan.primary_eval_box
+                });
+            }
+        }
+    } else {
+        // Single-level (level 0): when shoc_apriori is enabled, run across all hoc_coarse_blocks
+        // (preserving legacy names when coarse_blocks.size() == 1).
+        if (cfg.shoc_apriori) {
+            if (cfg.coarse_blocks.empty()) {
+                amrex::Abort("HOCDiagnostics: erf.hoc_shoc_apriori on level 0 requires erf.hoc_coarse_blocks");
+            }
+            const bool single_blk = (cfg.coarse_blocks.size() == 1);
+            for (int blk : cfg.coarse_blocks) {
+                plan.apriori_targets.push_back(make_filter_scale_target(
+                    0, plan.primary_eval_box, blk,
+                    /*legacy_single_name=*/single_blk,
+                    /*prefix_with_level=*/false,
+                    /*use_les_coarse_name=*/true));
+            }
+            plan.primary_ref_ratio = plan.apriori_targets.front().ref_ratio;
+            plan.common_crse_box   = plan.apriori_targets.front().crse_box;
+        } else {
+            for (int blk : cfg.coarse_blocks) {
+                plan.extra_coarse_blocks.push_back({
+                    "coarse_" + std::to_string(blk) + "x" + std::to_string(blk),
+                    0, blk, blk, plan.primary_eval_box
+                });
+            }
+        }
+    }
+
+    return plan;
+}
 
 } // namespace hoc_diag
 
@@ -3265,194 +3522,162 @@ ERF::write_hoc_diagnostics (double time)
     amrex::Abort("ERF::write_hoc_diagnostics requires ERF compiled with ERF_ENABLE_NETCDF=ON");
 #else
     BL_PROFILE("ERF::write_hoc_diagnostics()");
-    const int lev = hoc_diag_cfg.diag_level;
-    if (lev < 0 || lev > finest_level) {
-        amrex::Abort("ERF::write_hoc_diagnostics: erf.hoc_diag_level=" + std::to_string(lev)
-                     + " out of range [0, " + std::to_string(finest_level) + "]");
-    }
 
+    amrex::Vector<amrex::IntVect> rr_vec;
+    rr_vec.reserve(std::max(0, finest_level));
+    for (int l = 0; l < finest_level; ++l) { rr_vec.push_back(refRatio(l)); }
+
+    const auto plan = hoc_diag::build_hoc_evaluation_plan(
+        hoc_diag_cfg, finest_level, geom, grids, rr_vec);
+
+    const int lev      = plan.primary_les_lev;
+    const int lev_crse = plan.crse_lev;
     const bool use_moisture = (solverChoice.moisture_type != MoistureType::None);
-    const bool use_tke      = solverChoice.turbChoice[lev].use_tke;
-    const amrex::MultiFab p_hse(base_state[lev], amrex::make_alias, BaseState::p0_comp, 1);
 
-    // Build per-level 3D SGS pointers (valid after step 0 when stress/flux arrays are populated)
-    hoc_diag::HocSgs3D sgs3d;
-    const hoc_diag::HocSgs3D* sgs3d_ptr = nullptr;
-    const bool have_sgs3d = (time > zero) && (lev < static_cast<int>(Tau.size()))
-                         && (Tau[lev][TauType::tau13] != nullptr)
-                         && (SFS_hfx3_lev[lev] != nullptr);
-    if (have_sgs3d) {
-        sgs3d.tau13 = Tau[lev][TauType::tau13].get();
-        sgs3d.tau23 = Tau[lev][TauType::tau23].get();
-        sgs3d.tau33 = Tau[lev][TauType::tau33].get();
-        sgs3d.hfx3  = SFS_hfx3_lev[lev].get();
-        sgs3d.q1fx3 = use_moisture ? SFS_q1fx3_lev[lev].get() : nullptr;
-        sgs3d.q2fx3 = use_moisture ? SFS_q2fx3_lev[lev].get() : nullptr;
-        sgs3d.diss  = SFS_diss_lev[lev].get();
-        sgs3d_ptr   = &sgs3d;
-    }
-
-    // Determine evaluation footprint eval_box and paired coarse box crse_box
-    amrex::Box eval_box = geom[lev].Domain();
-    amrex::Box crse_box;
-    amrex::IntVect rr_pair(1, 1, 1);
-    const int lev_crse = (lev > 0) ? (lev - 1) : 0;
-
-    if (lev > 0) {
-        rr_pair = refRatio(lev_crse);
-        if (rr_pair[2] != 1) {
-            amrex::Abort("ERF::write_hoc_diagnostics: nested HOC evaluation requires ref_ratio_z == 1 (got "
-                         + std::to_string(rr_pair[2]) + ")");
+    auto make_sgs3d_for_level = [&](int slev, hoc_diag::HocSgs3D& out_sgs) -> bool {
+        const bool have = (time > zero) && (slev < static_cast<int>(Tau.size()))
+                       && (Tau[slev][TauType::tau13] != nullptr)
+                       && (SFS_hfx3_lev[slev] != nullptr);
+        if (have) {
+            out_sgs.tau13 = Tau[slev][TauType::tau13].get();
+            out_sgs.tau23 = Tau[slev][TauType::tau23].get();
+            out_sgs.tau33 = Tau[slev][TauType::tau33].get();
+            out_sgs.hfx3  = SFS_hfx3_lev[slev].get();
+            out_sgs.q1fx3 = use_moisture ? SFS_q1fx3_lev[slev].get() : nullptr;
+            out_sgs.q2fx3 = use_moisture ? SFS_q2fx3_lev[slev].get() : nullptr;
+            out_sgs.diss  = SFS_diss_lev[slev].get();
         }
-        amrex::Box fine_min = grids[lev].minimalBox();
-        crse_box = amrex::coarsen(fine_min, rr_pair);
-        if (hoc_diag_cfg.diag_margin > 0) {
-            crse_box.grow(amrex::IntVect(-hoc_diag_cfg.diag_margin, -hoc_diag_cfg.diag_margin, 0));
-        }
-        if (crse_box.isEmpty()) {
-            amrex::Abort("ERF::write_hoc_diagnostics: erf.hoc_diag_margin="
-                         + std::to_string(hoc_diag_cfg.diag_margin)
-                         + " leaves empty coarse evaluation box");
-        }
-        eval_box = amrex::refine(crse_box, rr_pair);
-    } else if (hoc_diag_cfg.diag_margin > 0) {
-        eval_box.grow(amrex::IntVect(-hoc_diag_cfg.diag_margin, -hoc_diag_cfg.diag_margin, 0));
-        if (eval_box.isEmpty()) {
-            amrex::Abort("ERF::write_hoc_diagnostics: erf.hoc_diag_margin leaves empty evaluation box");
-        }
-    }
+        return have;
+    };
 
-    // Domain-wide LES profile over eval_box
-    auto dom_res = hoc_diag::compute_hoc_snapshot(
-        time, geom[lev], zlevels_stag[lev],
-        vars_new[lev][Vars::cons],
-        vars_new[lev][Vars::xvel],
-        vars_new[lev][Vars::yvel],
-        vars_new[lev][Vars::zvel],
-        &p_hse,
-        solverChoice.moisture_indices,
-        use_moisture,
-        use_tke,
-        0, 0,
-        hoc_diag_cfg.qc_threshold,
-        hoc_diag_cfg.var_floor,
-        nullptr,
-        eval_box,
-        sgs3d_ptr);
-
-    if (hoc_diag_cfg.check_consistency && amrex::ParallelDescriptor::IOProcessor()) {
-        auto summary = hoc_diag::verify_hoc_consistency(dom_res);
-        if (!summary.all_passed) {
-            std::ostringstream oss;
-            oss << "ERF::write_hoc_diagnostics consistency failure at t=" << time << ":";
-            for (const auto& f : summary.failures) { oss << " [" << f << "]"; }
-            amrex::Abort(oss.str());
+    // Per-source-level domain-wide 1D profiles (primary level goes to NetCDF root `/`;
+    // additional source levels are used for exact coarse-decomposition consistency checks).
+    std::map<int, hoc_diag::HocSnapshotData> dom_by_lev;
+    auto get_dom_res = [&](int slev, const amrex::Box& eval_box) -> const hoc_diag::HocSnapshotData& {
+        auto it = dom_by_lev.find(slev);
+        if (it != dom_by_lev.end()) { return it->second; }
+        hoc_diag::HocSgs3D sgs3d;
+        const bool have_sgs = make_sgs3d_for_level(slev, sgs3d);
+        const amrex::MultiFab p_hse(base_state[slev], amrex::make_alias, BaseState::p0_comp, 1);
+        auto res = hoc_diag::compute_hoc_snapshot(
+            time, geom[slev], zlevels_stag[slev],
+            vars_new[slev][Vars::cons],
+            vars_new[slev][Vars::xvel],
+            vars_new[slev][Vars::yvel],
+            vars_new[slev][Vars::zvel],
+            &p_hse,
+            solverChoice.moisture_indices,
+            use_moisture,
+            solverChoice.turbChoice[slev].use_tke,
+            0, 0,
+            hoc_diag_cfg.qc_threshold,
+            hoc_diag_cfg.var_floor,
+            nullptr,
+            eval_box,
+            have_sgs ? &sgs3d : nullptr);
+        if (hoc_diag_cfg.check_consistency && amrex::ParallelDescriptor::IOProcessor()) {
+            auto summary = hoc_diag::verify_hoc_consistency(res);
+            if (!summary.all_passed) {
+                std::ostringstream oss;
+                oss << "ERF::write_hoc_diagnostics(lev=" << slev << ") consistency failure at t=" << time << ":";
+                for (const auto& f : summary.failures) { oss << " [" << f << "]"; }
+                amrex::Abort(oss.str());
+            }
         }
-    }
+        auto ins = dom_by_lev.emplace(slev, std::move(res));
+        return ins.first->second;
+    };
 
-    // Coarse-grained LES blocks (automatically include aligned les_coarse_<rx>x<ry> when nested SHOC eval is active)
+    const auto& dom_res = get_dom_res(lev, plan.primary_eval_box);
+
+    // Coarse-grained LES blocks for every a priori target + any extra LES-only coarse_blocks
     std::vector<std::pair<std::string, hoc_diag::HocSnapshotData>> coarse_list;
-    const hoc_diag::HocSnapshotData* aligned_les_ptr = nullptr;
-    int aligned_les_idx = -1;
+    std::map<std::string, size_t> target_les_idx;
 
-    const bool need_aligned_block = hoc_diag_cfg.shoc_compare || hoc_diag_cfg.shoc_apriori;
-    int aligned_rx = rr_pair[0];
-    int aligned_ry = rr_pair[1];
-    if (need_aligned_block && lev == 0) {
-        if (hoc_diag_cfg.coarse_blocks.empty()) {
-            amrex::Abort("ERF::write_hoc_diagnostics: erf.hoc_shoc_apriori on level 0 requires erf.hoc_coarse_blocks");
-        }
-        aligned_rx = hoc_diag_cfg.coarse_blocks[0];
-        aligned_ry = hoc_diag_cfg.coarse_blocks[0];
-        rr_pair = amrex::IntVect(aligned_rx, aligned_ry, 1);
-        crse_box = amrex::coarsen(eval_box, rr_pair);
-    }
-
-    if (need_aligned_block) {
+    for (const auto& tgt : plan.apriori_targets) {
+        const auto& lev_dom = get_dom_res(tgt.les_lev, tgt.eval_box);
+        hoc_diag::HocSgs3D sgs3d;
+        const bool have_sgs = make_sgs3d_for_level(tgt.les_lev, sgs3d);
+        const amrex::MultiFab p_hse(base_state[tgt.les_lev], amrex::make_alias, BaseState::p0_comp, 1);
         auto blk_res = hoc_diag::compute_hoc_snapshot(
-            time, geom[lev], zlevels_stag[lev],
-            vars_new[lev][Vars::cons],
-            vars_new[lev][Vars::xvel],
-            vars_new[lev][Vars::yvel],
-            vars_new[lev][Vars::zvel],
+            time, geom[tgt.les_lev], zlevels_stag[tgt.les_lev],
+            vars_new[tgt.les_lev][Vars::cons],
+            vars_new[tgt.les_lev][Vars::xvel],
+            vars_new[tgt.les_lev][Vars::yvel],
+            vars_new[tgt.les_lev][Vars::zvel],
             &p_hse,
             solverChoice.moisture_indices,
             use_moisture,
-            use_tke,
-            aligned_rx, aligned_ry,
+            solverChoice.turbChoice[tgt.les_lev].use_tke,
+            tgt.ref_ratio[0], tgt.ref_ratio[1],
             hoc_diag_cfg.qc_threshold,
             hoc_diag_cfg.var_floor,
             nullptr,
-            eval_box,
-            sgs3d_ptr);
+            tgt.eval_box,
+            have_sgs ? &sgs3d : nullptr);
         if (hoc_diag_cfg.check_consistency && amrex::ParallelDescriptor::IOProcessor()) {
             auto csum = hoc_diag::verify_hoc_consistency(blk_res);
-            auto dsum = hoc_diag::verify_coarse_decomposition(dom_res, blk_res);
+            auto dsum = hoc_diag::verify_coarse_decomposition(lev_dom, blk_res);
             if (!csum.all_passed || !dsum.all_passed) {
                 std::ostringstream oss;
-                oss << "ERF::write_hoc_diagnostics les_coarse(" << aligned_rx << "x" << aligned_ry
-                    << ") consistency failure at t=" << time << ":";
+                oss << "ERF::write_hoc_diagnostics " << tgt.les_group
+                    << " consistency failure at t=" << time << ":";
                 for (const auto& f : csum.failures) { oss << " [" << f << "]"; }
                 for (const auto& f : dsum.failures) { oss << " [" << f << "]"; }
                 amrex::Abort(oss.str());
             }
         }
-        std::string gname = "les_coarse_" + std::to_string(aligned_rx) + "x" + std::to_string(aligned_ry);
-        aligned_les_idx = static_cast<int>(coarse_list.size());
-        coarse_list.emplace_back(std::move(gname), std::move(blk_res));
+        target_les_idx[tgt.key] = coarse_list.size();
+        coarse_list.emplace_back(tgt.les_group, std::move(blk_res));
     }
 
-    for (int blk : hoc_diag_cfg.coarse_blocks) {
-        if (need_aligned_block && blk == aligned_rx && blk == aligned_ry) {
-            continue; // already computed as les_coarse_<rx>x<ry>
-        }
+    for (const auto& eb : plan.extra_coarse_blocks) {
+        const auto& lev_dom = get_dom_res(eb.les_lev, eb.eval_box);
+        hoc_diag::HocSgs3D sgs3d;
+        const bool have_sgs = make_sgs3d_for_level(eb.les_lev, sgs3d);
+        const amrex::MultiFab p_hse(base_state[eb.les_lev], amrex::make_alias, BaseState::p0_comp, 1);
         auto blk_res = hoc_diag::compute_hoc_snapshot(
-            time, geom[lev], zlevels_stag[lev],
-            vars_new[lev][Vars::cons],
-            vars_new[lev][Vars::xvel],
-            vars_new[lev][Vars::yvel],
-            vars_new[lev][Vars::zvel],
+            time, geom[eb.les_lev], zlevels_stag[eb.les_lev],
+            vars_new[eb.les_lev][Vars::cons],
+            vars_new[eb.les_lev][Vars::xvel],
+            vars_new[eb.les_lev][Vars::yvel],
+            vars_new[eb.les_lev][Vars::zvel],
             &p_hse,
             solverChoice.moisture_indices,
             use_moisture,
-            use_tke,
-            blk, blk,
+            solverChoice.turbChoice[eb.les_lev].use_tke,
+            eb.block_nx, eb.block_ny,
             hoc_diag_cfg.qc_threshold,
             hoc_diag_cfg.var_floor,
             nullptr,
-            eval_box,
-            sgs3d_ptr);
+            eb.eval_box,
+            have_sgs ? &sgs3d : nullptr);
         if (hoc_diag_cfg.check_consistency && amrex::ParallelDescriptor::IOProcessor()) {
             auto csum = hoc_diag::verify_hoc_consistency(blk_res);
-            auto dsum = hoc_diag::verify_coarse_decomposition(dom_res, blk_res);
+            auto dsum = hoc_diag::verify_coarse_decomposition(lev_dom, blk_res);
             if (!csum.all_passed || !dsum.all_passed) {
                 std::ostringstream oss;
-                oss << "ERF::write_hoc_diagnostics coarse(" << blk << "x" << blk
-                    << ") consistency failure at t=" << time << ":";
+                oss << "ERF::write_hoc_diagnostics " << eb.group_name
+                    << " consistency failure at t=" << time << ":";
                 for (const auto& f : csum.failures) { oss << " [" << f << "]"; }
                 for (const auto& f : dsum.failures) { oss << " [" << f << "]"; }
                 amrex::Abort(oss.str());
             }
         }
-        std::string gname = "coarse_" + std::to_string(blk) + "x" + std::to_string(blk);
-        coarse_list.emplace_back(std::move(gname), std::move(blk_res));
+        coarse_list.emplace_back(eb.group_name, std::move(blk_res));
     }
 
-    if (aligned_les_idx >= 0) {
-        aligned_les_ptr = &coarse_list[static_cast<size_t>(aligned_les_idx)].second;
-    }
-
-    // Colocated SHOC groups: /shoc_lev0 (a posteriori) and /shoc_apriori (a priori)
+    // Colocated SHOC groups: /shoc_lev<C> (a posteriori) and /shoc_apriori* (a priori)
     std::vector<std::pair<std::string, hoc_diag::HocShocColumnData>> shoc_groups;
     std::unique_ptr<hoc_diag::HocSnapshotData> crse_resolved_snap;
 
     if (hoc_diag_cfg.shoc_compare) {
         if (lev == 0 || !native_shoc_driver[lev_crse]) {
-            amrex::Abort("ERF::write_hoc_diagnostics: erf.hoc_shoc_compare requires erf.hoc_diag_level > 0 "
-                         "and erf.pbl_type = NATIVE_SHOC on level (hoc_diag_level - 1)");
+            amrex::Abort("ERF::write_hoc_diagnostics: erf.hoc_shoc_compare requires erf.hoc_diag_level(s) > 0 "
+                         "and erf.pbl_type = NATIVE_SHOC on crse_level=" + std::to_string(lev_crse));
         }
         auto shoc_aposteriori = hoc_diag::extract_shoc_column_data(
-            time, crse_box, geom[lev_crse], zlevels_stag[lev_crse],
+            time, plan.common_crse_box, geom[lev_crse], zlevels_stag[lev_crse],
             vars_new[lev_crse][Vars::cons],
             vars_new[lev_crse][Vars::xvel],
             vars_new[lev_crse][Vars::yvel],
@@ -3460,12 +3685,15 @@ ERF::write_hoc_diagnostics (double time)
             *native_shoc_driver[lev_crse],
             solverChoice.moisture_indices,
             use_moisture,
-            aligned_rx, aligned_ry, hoc_diag_cfg.diag_margin,
+            plan.primary_ref_ratio[0], plan.primary_ref_ratio[1], hoc_diag_cfg.diag_margin,
             /*include_tendencies=*/true,
             hoc_diag_cfg.var_floor);
-        shoc_groups.emplace_back("shoc_lev0", std::move(shoc_aposteriori));
+        shoc_aposteriori.les_level = lev_crse;
+        shoc_aposteriori.dx_eff_m  = static_cast<double>(geom[lev_crse].CellSize(0));
+        shoc_aposteriori.dy_eff_m  = static_cast<double>(geom[lev_crse].CellSize(1));
+        shoc_groups.emplace_back(plan.shoc_compare_group, std::move(shoc_aposteriori));
 
-        // Coarse-level resolved moments over crse_box (for gray-zone total variance budget)
+        // Coarse-level resolved moments over common_crse_box (for gray-zone total variance budget)
         const amrex::MultiFab p_hse_c(base_state[lev_crse], amrex::make_alias, BaseState::p0_comp, 1);
         crse_resolved_snap = std::make_unique<hoc_diag::HocSnapshotData>(
             hoc_diag::compute_hoc_snapshot(
@@ -3482,7 +3710,7 @@ ERF::write_hoc_diagnostics (double time)
                 hoc_diag_cfg.qc_threshold,
                 hoc_diag_cfg.var_floor,
                 nullptr,
-                crse_box,
+                plan.common_crse_box,
                 nullptr));
     } else if (lev == 0 && native_shoc_driver[0]) {
         auto shoc_single = hoc_diag::extract_shoc_column_data(
@@ -3497,75 +3725,90 @@ ERF::write_hoc_diagnostics (double time)
             1, 1, 0,
             /*include_tendencies=*/true,
             hoc_diag_cfg.var_floor);
+        shoc_single.les_level = 0;
+        shoc_single.dx_eff_m  = static_cast<double>(geom[0].CellSize(0));
+        shoc_single.dy_eff_m  = static_cast<double>(geom[0].CellSize(1));
         shoc_groups.emplace_back("shoc_lev0", std::move(shoc_single));
     }
 
     if (hoc_diag_cfg.shoc_apriori) {
-        if (!hoc_apriori_shoc_driver) {
-            hoc_apriori_shoc_driver = std::make_unique<ShocDriver>(lev_crse, solverChoice);
-        }
         const bool is_shoc_carried = (hoc_diag_cfg.shoc_apriori_tke_source == "shoc_carried");
-        if (is_shoc_carried && !hoc_diag_initialized && !restart_chkfile.empty() &&
-            !hoc_apriori_carried_restored) {
-            int file_exists = 0;
+        int file_exists = 0;
+        if (is_shoc_carried && !hoc_diag_initialized && !restart_chkfile.empty()) {
             if (amrex::ParallelDescriptor::IOProcessor()) {
                 file_exists = amrex::FileSystem::Exists(hoc_diag_cfg.diag_file) ? 1 : 0;
             }
             amrex::ParallelDescriptor::Bcast(&file_exists, 1,
                                              amrex::ParallelDescriptor::IOProcessorNumber());
-            if (file_exists) {
-                amrex::Abort("ERF::write_hoc_diagnostics: restarting with "
-                             "erf.hoc_shoc_apriori_tke_source=shoc_carried into existing '"
-                             + hoc_diag_cfg.diag_file
-                             + "' requires HocShocCarried in the checkpoint; specify a new "
-                               "erf.hoc_diag_file for a cold a priori restart.");
-            }
         }
-        const bool seed_les_tke = (hoc_diag_cfg.shoc_apriori_tke_source == "les_total")
-                               || (!hoc_diag_initialized && !hoc_apriori_carried_restored);
-        const bool use_ext_wthv = (hoc_diag_cfg.shoc_apriori_tke_source == "les_total");
-        auto cg = hoc_diag::coarsen_les_state_to_crse_box(
-            crse_box, rr_pair, geom[lev],
-            vars_new[lev][Vars::cons],
-            vars_new[lev][Vars::xvel],
-            vars_new[lev][Vars::yvel],
-            vars_new[lev][Vars::zvel],
-            have_sgs3d ? SFS_hfx3_lev[lev].get() : nullptr,
-            (have_sgs3d && use_moisture) ? SFS_q1fx3_lev[lev].get() : nullptr,
-            have_sgs3d ? Tau[lev][TauType::tau13].get() : nullptr,
-            have_sgs3d ? Tau[lev][TauType::tau23].get() : nullptr,
-            (lev > 0 && z_phys_nd[lev_crse]) ? z_phys_nd[lev_crse].get() : nullptr,
-            z_phys_nd[lev].get(),
-            aligned_les_ptr,
-            seed_les_tke,
-            /*has_crse_geom_override=*/(lev > 0),
-            (lev > 0) ? &geom[lev_crse] : nullptr);
-
-        const double dt_eval = (dt[lev_crse] > 0.0) ? dt[lev_crse] : 1.0;
-        hoc_apriori_shoc_driver->evaluate_diagnostic(
-            cg.cons, cg.xvel, cg.yvel, cg.zvel,
-            have_sgs3d ? &cg.tau13 : nullptr,
-            have_sgs3d ? &cg.tau23 : nullptr,
-            have_sgs3d ? &cg.hfx3  : nullptr,
-            (have_sgs3d && use_moisture) ? &cg.q1fx3 : nullptr,
-            (aligned_les_ptr != nullptr) ? &cg.wthv_seed : nullptr,
-            cg.z_phys_nd,
-            cg.crse_geom,
-            dt_eval,
-            use_ext_wthv);
 
         const bool apriori_nc_closed = (solverChoice.moisture_type != MoistureType::P3_Warm);
-        auto shoc_apriori_data = hoc_diag::extract_shoc_column_data(
-            time, crse_box, cg.crse_geom, zlevels_stag[lev],
-            cg.cons, cg.xvel, cg.yvel, cg.zvel,
-            *hoc_apriori_shoc_driver,
-            solverChoice.moisture_indices,
-            use_moisture,
-            aligned_rx, aligned_ry, hoc_diag_cfg.diag_margin,
-            /*include_tendencies=*/true,
-            hoc_diag_cfg.var_floor,
-            apriori_nc_closed);
-        shoc_groups.emplace_back("shoc_apriori", std::move(shoc_apriori_data));
+        for (const auto& tgt : plan.apriori_targets) {
+            auto& drv_ptr = hoc_apriori_shoc_drivers[tgt.chk_name];
+            if (!drv_ptr) {
+                drv_ptr = std::make_unique<ShocDriver>(tgt.crse_lev, solverChoice);
+            }
+            const bool restored = hoc_apriori_carried_restored[tgt.chk_name];
+            if (is_shoc_carried && !hoc_diag_initialized && !restart_chkfile.empty() &&
+                !restored && file_exists) {
+                amrex::Abort("ERF::write_hoc_diagnostics: restarting with "
+                             "erf.hoc_shoc_apriori_tke_source=shoc_carried into existing '"
+                             + hoc_diag_cfg.diag_file + "' requires " + tgt.chk_name
+                             + " in the checkpoint; specify a new erf.hoc_diag_file for a cold a priori restart.");
+            }
+
+            const bool seed_les_tke = (hoc_diag_cfg.shoc_apriori_tke_source == "les_total")
+                                   || (!hoc_diag_initialized && !restored);
+            const bool use_ext_wthv = (hoc_diag_cfg.shoc_apriori_tke_source == "les_total");
+            hoc_diag::HocSgs3D sgs3d;
+            const bool have_sgs = make_sgs3d_for_level(tgt.les_lev, sgs3d);
+            const auto& blk_snap = coarse_list[target_les_idx.at(tgt.key)].second;
+
+            auto cg = hoc_diag::coarsen_les_state_to_crse_box(
+                tgt.crse_box, tgt.ref_ratio, geom[tgt.les_lev],
+                vars_new[tgt.les_lev][Vars::cons],
+                vars_new[tgt.les_lev][Vars::xvel],
+                vars_new[tgt.les_lev][Vars::yvel],
+                vars_new[tgt.les_lev][Vars::zvel],
+                have_sgs ? SFS_hfx3_lev[tgt.les_lev].get() : nullptr,
+                (have_sgs && use_moisture) ? SFS_q1fx3_lev[tgt.les_lev].get() : nullptr,
+                have_sgs ? Tau[tgt.les_lev][TauType::tau13].get() : nullptr,
+                have_sgs ? Tau[tgt.les_lev][TauType::tau23].get() : nullptr,
+                (tgt.use_crse_geom && z_phys_nd[tgt.crse_lev]) ? z_phys_nd[tgt.crse_lev].get() : nullptr,
+                z_phys_nd[tgt.les_lev].get(),
+                &blk_snap,
+                seed_les_tke,
+                /*has_crse_geom_override=*/tgt.use_crse_geom,
+                tgt.use_crse_geom ? &geom[tgt.crse_lev] : nullptr);
+
+            const double dt_eval = (dt[tgt.crse_lev] > 0.0) ? dt[tgt.crse_lev] : 1.0;
+            drv_ptr->evaluate_diagnostic(
+                cg.cons, cg.xvel, cg.yvel, cg.zvel,
+                have_sgs ? &cg.tau13 : nullptr,
+                have_sgs ? &cg.tau23 : nullptr,
+                have_sgs ? &cg.hfx3  : nullptr,
+                (have_sgs && use_moisture) ? &cg.q1fx3 : nullptr,
+                &cg.wthv_seed,
+                cg.z_phys_nd,
+                cg.crse_geom,
+                dt_eval,
+                use_ext_wthv);
+
+            auto shoc_apriori_data = hoc_diag::extract_shoc_column_data(
+                time, tgt.crse_box, cg.crse_geom, zlevels_stag[tgt.les_lev],
+                cg.cons, cg.xvel, cg.yvel, cg.zvel,
+                *drv_ptr,
+                solverChoice.moisture_indices,
+                use_moisture,
+                tgt.ref_ratio[0], tgt.ref_ratio[1], hoc_diag_cfg.diag_margin,
+                /*include_tendencies=*/true,
+                hoc_diag_cfg.var_floor,
+                apriori_nc_closed);
+            shoc_apriori_data.les_level = tgt.les_lev;
+            shoc_apriori_data.dx_eff_m  = static_cast<double>(cg.crse_geom.CellSize(0));
+            shoc_apriori_data.dy_eff_m  = static_cast<double>(cg.crse_geom.CellSize(1));
+            shoc_groups.emplace_back(tgt.shoc_group, std::move(shoc_apriori_data));
+        }
     }
 
     std::map<std::string, std::string> gattrs = {
@@ -3580,6 +3823,14 @@ ERF::write_hoc_diagnostics (double time)
         {"qc_threshold_kg_kg", std::to_string(static_cast<double>(hoc_diag_cfg.qc_threshold))},
         {"var_floor", std::to_string(static_cast<double>(hoc_diag_cfg.var_floor))},
     };
+    if (plan.les_levels.size() > 1) {
+        std::ostringstream lss;
+        for (size_t i = 0; i < plan.les_levels.size(); ++i) {
+            if (i > 0) { lss << ","; }
+            lss << plan.les_levels[i];
+        }
+        gattrs["les_levels"] = lss.str();
+    }
     if (hoc_diag_cfg.shoc_apriori) {
         gattrs["shoc_apriori_tke_source"] = hoc_diag_cfg.shoc_apriori_tke_source;
     }
@@ -3596,7 +3847,8 @@ ERF::write_hoc_diagnostics (double time)
         /*restart_time=*/cutoff_time,
         gattrs,
         shoc_groups,
-        crse_resolved_snap.get());
+        crse_resolved_snap.get(),
+        plan.crse_resolved_group);
     hoc_diag_initialized = true;
 #endif
 }
@@ -3617,53 +3869,33 @@ ERF::reconcile_hoc_diagnostics_on_restart ()
                                      amrex::ParallelDescriptor::IOProcessorNumber());
     if (!file_exists) { return; }
 
-    // 1. Fail closed before touching disk if shoc_carried lacks HocShocCarried in checkpoint.
+    amrex::Vector<amrex::IntVect> rr_vec;
+    rr_vec.reserve(std::max(0, finest_level));
+    for (int l = 0; l < finest_level; ++l) { rr_vec.push_back(refRatio(l)); }
+
+    const auto plan = hoc_diag::build_hoc_evaluation_plan(
+        hoc_diag_cfg, finest_level, geom, grids, rr_vec);
+
+    // 1. Fail closed before touching disk if shoc_carried lacks ANY target's carried checkpoint.
     if (hoc_diag_cfg.shoc_apriori &&
-        hoc_diag_cfg.shoc_apriori_tke_source == "shoc_carried" &&
-        !hoc_apriori_carried_restored) {
-        amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: restarting with "
-                     "erf.hoc_shoc_apriori_tke_source=shoc_carried into existing '"
-                     + hoc_diag_cfg.diag_file
-                     + "' requires HocShocCarried in the checkpoint; specify a new "
-                       "erf.hoc_diag_file for a cold a priori restart.");
+        hoc_diag_cfg.shoc_apriori_tke_source == "shoc_carried") {
+        for (const auto& tgt : plan.apriori_targets) {
+            auto it = hoc_apriori_carried_restored.find(tgt.chk_name);
+            if (it == hoc_apriori_carried_restored.end() || !it->second) {
+                amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: restarting with "
+                             "erf.hoc_shoc_apriori_tke_source=shoc_carried into existing '"
+                             + hoc_diag_cfg.diag_file + "' requires " + tgt.chk_name
+                             + " in the checkpoint; specify a new erf.hoc_diag_file for a cold a priori restart.");
+            }
+        }
     }
 
     // 2. Build expected schema/footprint preflight matching ERF::write_hoc_diagnostics().
-    const int lev = hoc_diag_cfg.diag_level;
-    if (lev < 0 || lev > finest_level) {
-        amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: erf.hoc_diag_level="
-                     + std::to_string(lev) + " out of range [0, " + std::to_string(finest_level) + "]");
-    }
-    amrex::Box eval_box = geom[lev].Domain();
-    amrex::Box crse_box;
-    amrex::IntVect rr_pair(1, 1, 1);
-    const int lev_crse = (lev > 0) ? (lev - 1) : 0;
-    if (lev > 0) {
-        rr_pair = refRatio(lev_crse);
-        if (rr_pair[2] != 1) {
-            amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: nested HOC evaluation requires ref_ratio_z == 1");
-        }
-        amrex::Box fine_min = grids[lev].minimalBox();
-        crse_box = amrex::coarsen(fine_min, rr_pair);
-        if (hoc_diag_cfg.diag_margin > 0) {
-            crse_box.grow(amrex::IntVect(-hoc_diag_cfg.diag_margin, -hoc_diag_cfg.diag_margin, 0));
-        }
-        if (crse_box.isEmpty()) {
-            amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: erf.hoc_diag_margin leaves empty coarse box");
-        }
-        eval_box = amrex::refine(crse_box, rr_pair);
-    } else if (hoc_diag_cfg.diag_margin > 0) {
-        eval_box.grow(amrex::IntVect(-hoc_diag_cfg.diag_margin, -hoc_diag_cfg.diag_margin, 0));
-        if (eval_box.isEmpty()) {
-            amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: erf.hoc_diag_margin leaves empty evaluation box");
-        }
-    }
-
-    const int nx = eval_box.length(0);
-    const int ny = eval_box.length(1);
-    const int nz = eval_box.length(2);
-    const int ilo = eval_box.smallEnd(0);
-    const int jlo = eval_box.smallEnd(1);
+    const int lev      = plan.primary_les_lev;
+    const int lev_crse = plan.crse_lev;
+    const int nx = plan.primary_eval_box.length(0);
+    const int ny = plan.primary_eval_box.length(1);
+    const int nz = plan.primary_eval_box.length(2);
 
     hoc_diag::HocPreflightSpec spec;
     spec.zm.assign(static_cast<size_t>(nz + 1), 0.0);
@@ -3689,55 +3921,51 @@ ERF::reconcile_hoc_diagnostics_on_restart ()
         {"qc_threshold_kg_kg", std::to_string(static_cast<double>(hoc_diag_cfg.qc_threshold))},
         {"var_floor", std::to_string(static_cast<double>(hoc_diag_cfg.var_floor))},
     };
+    if (plan.les_levels.size() > 1) {
+        std::ostringstream lss;
+        for (size_t i = 0; i < plan.les_levels.size(); ++i) {
+            if (i > 0) { lss << ","; }
+            lss << plan.les_levels[i];
+        }
+        spec.global_attrs["les_levels"] = lss.str();
+    }
     if (hoc_diag_cfg.shoc_apriori) {
         spec.global_attrs["shoc_apriori_tke_source"] = hoc_diag_cfg.shoc_apriori_tke_source;
     }
 
-    auto make_blk_coords = [&](int bx_cells, int by_cells,
+    auto make_blk_coords = [&](int slev, const amrex::Box& ebox, int bx_cells, int by_cells,
                                std::vector<double>& xb, std::vector<double>& yb) {
-        if (bx_cells <= 0 || by_cells <= 0 || nx % bx_cells != 0 || ny % by_cells != 0) {
+        const int enx = ebox.length(0);
+        const int eny = ebox.length(1);
+        if (bx_cells <= 0 || by_cells <= 0 || enx % bx_cells != 0 || eny % by_cells != 0) {
             amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: coarse block shape does not divide eval_box");
         }
-        const int nbx = nx / bx_cells;
-        const int nby = ny / by_cells;
-        const double x0 = static_cast<double>(geom[lev].ProbLo(0));
-        const double y0 = static_cast<double>(geom[lev].ProbLo(1));
-        const double dx_f = static_cast<double>(geom[lev].CellSize(0));
-        const double dy_f = static_cast<double>(geom[lev].CellSize(1));
+        const int nbx = enx / bx_cells;
+        const int nby = eny / by_cells;
+        const double x0 = static_cast<double>(geom[slev].ProbLo(0));
+        const double y0 = static_cast<double>(geom[slev].ProbLo(1));
+        const double dx_f = static_cast<double>(geom[slev].CellSize(0));
+        const double dy_f = static_cast<double>(geom[slev].CellSize(1));
         xb.resize(static_cast<size_t>(nbx));
         yb.resize(static_cast<size_t>(nby));
         for (int bi = 0; bi < nbx; ++bi) {
-            xb[bi] = x0 + (static_cast<double>(ilo) + (static_cast<double>(bi) + 0.5) * static_cast<double>(bx_cells)) * dx_f;
+            xb[bi] = x0 + (static_cast<double>(ebox.smallEnd(0)) + (static_cast<double>(bi) + 0.5) * static_cast<double>(bx_cells)) * dx_f;
         }
         for (int bj = 0; bj < nby; ++bj) {
-            yb[bj] = y0 + (static_cast<double>(jlo) + (static_cast<double>(bj) + 0.5) * static_cast<double>(by_cells)) * dy_f;
+            yb[bj] = y0 + (static_cast<double>(ebox.smallEnd(1)) + (static_cast<double>(bj) + 0.5) * static_cast<double>(by_cells)) * dy_f;
         }
     };
 
-    const bool need_aligned_block = hoc_diag_cfg.shoc_compare || hoc_diag_cfg.shoc_apriori;
-    int aligned_rx = rr_pair[0];
-    int aligned_ry = rr_pair[1];
-    if (need_aligned_block && lev == 0) {
-        if (hoc_diag_cfg.coarse_blocks.empty()) {
-            amrex::Abort("ERF::reconcile_hoc_diagnostics_on_restart: erf.hoc_shoc_apriori on level 0 requires erf.hoc_coarse_blocks");
-        }
-        aligned_rx = hoc_diag_cfg.coarse_blocks[0];
-        aligned_ry = hoc_diag_cfg.coarse_blocks[0];
-        rr_pair = amrex::IntVect(aligned_rx, aligned_ry, 1);
-        crse_box = amrex::coarsen(eval_box, rr_pair);
-    }
-
-    if (need_aligned_block) {
+    for (const auto& tgt : plan.apriori_targets) {
         hoc_diag::HocPreflightCoarseGroup cg;
-        cg.name = "les_coarse_" + std::to_string(aligned_rx) + "x" + std::to_string(aligned_ry);
-        make_blk_coords(aligned_rx, aligned_ry, cg.x_blk, cg.y_blk);
+        cg.name = tgt.les_group;
+        make_blk_coords(tgt.les_lev, tgt.eval_box, tgt.ref_ratio[0], tgt.ref_ratio[1], cg.x_blk, cg.y_blk);
         spec.coarse_groups.push_back(std::move(cg));
     }
-    for (int blk : hoc_diag_cfg.coarse_blocks) {
-        if (need_aligned_block && blk == aligned_rx && blk == aligned_ry) { continue; }
+    for (const auto& eb : plan.extra_coarse_blocks) {
         hoc_diag::HocPreflightCoarseGroup cg;
-        cg.name = "coarse_" + std::to_string(blk) + "x" + std::to_string(blk);
-        make_blk_coords(blk, blk, cg.x_blk, cg.y_blk);
+        cg.name = eb.group_name;
+        make_blk_coords(eb.les_lev, eb.eval_box, eb.block_nx, eb.block_ny, cg.x_blk, cg.y_blk);
         spec.coarse_groups.push_back(std::move(cg));
     }
 
@@ -3761,16 +3989,20 @@ ERF::reconcile_hoc_diagnostics_on_restart ()
 
     if (hoc_diag_cfg.shoc_compare) {
         hoc_diag::HocPreflightShocGroup sh;
-        sh.name = "shoc_lev0";
-        sh.crse_ilo = crse_box.smallEnd(0);
-        sh.crse_jlo = crse_box.smallEnd(1);
-        sh.ref_ratio_x = aligned_rx;
-        sh.ref_ratio_y = aligned_ry;
+        sh.name = plan.shoc_compare_group;
+        sh.crse_ilo = plan.common_crse_box.smallEnd(0);
+        sh.crse_jlo = plan.common_crse_box.smallEnd(1);
+        sh.ref_ratio_x = plan.primary_ref_ratio[0];
+        sh.ref_ratio_y = plan.primary_ref_ratio[1];
         sh.margin_crse = hoc_diag_cfg.diag_margin;
+        sh.les_level = lev_crse;
+        sh.dx_eff_m = static_cast<double>(geom[lev_crse].CellSize(0));
+        sh.dy_eff_m = static_cast<double>(geom[lev_crse].CellSize(1));
         sh.include_tendencies = true;
-        make_shoc_coords(crse_box, geom[lev_crse], sh.x_blk, sh.y_blk);
+        make_shoc_coords(plan.common_crse_box, geom[lev_crse], sh.x_blk, sh.y_blk);
         spec.shoc_groups.push_back(std::move(sh));
         spec.has_crse_resolved = true;
+        spec.crse_resolved_group = plan.crse_resolved_group;
     } else if (lev == 0 && native_shoc_driver[0]) {
         const amrex::Box dom0 = geom[0].Domain();
         hoc_diag::HocPreflightShocGroup sh;
@@ -3780,26 +4012,34 @@ ERF::reconcile_hoc_diagnostics_on_restart ()
         sh.ref_ratio_x = 1;
         sh.ref_ratio_y = 1;
         sh.margin_crse = 0;
+        sh.les_level = 0;
+        sh.dx_eff_m = static_cast<double>(geom[0].CellSize(0));
+        sh.dy_eff_m = static_cast<double>(geom[0].CellSize(1));
         sh.include_tendencies = true;
         make_shoc_coords(dom0, geom[0], sh.x_blk, sh.y_blk);
         spec.shoc_groups.push_back(std::move(sh));
     }
 
     if (hoc_diag_cfg.shoc_apriori) {
-        hoc_diag::HocPreflightShocGroup sh;
-        sh.name = "shoc_apriori";
-        sh.crse_ilo = crse_box.smallEnd(0);
-        sh.crse_jlo = crse_box.smallEnd(1);
-        sh.ref_ratio_x = aligned_rx;
-        sh.ref_ratio_y = aligned_ry;
-        sh.margin_crse = hoc_diag_cfg.diag_margin;
-        sh.include_tendencies = true;
-        if (lev > 0) {
-            make_shoc_coords(crse_box, geom[lev_crse], sh.x_blk, sh.y_blk);
-        } else {
-            make_blk_coords(aligned_rx, aligned_ry, sh.x_blk, sh.y_blk);
+        for (const auto& tgt : plan.apriori_targets) {
+            hoc_diag::HocPreflightShocGroup sh;
+            sh.name = tgt.shoc_group;
+            sh.crse_ilo = tgt.crse_box.smallEnd(0);
+            sh.crse_jlo = tgt.crse_box.smallEnd(1);
+            sh.ref_ratio_x = tgt.ref_ratio[0];
+            sh.ref_ratio_y = tgt.ref_ratio[1];
+            sh.margin_crse = hoc_diag_cfg.diag_margin;
+            sh.les_level = tgt.les_lev;
+            sh.dx_eff_m = tgt.dx_eff_m;
+            sh.dy_eff_m = tgt.dy_eff_m;
+            sh.include_tendencies = true;
+            if (tgt.use_crse_geom) {
+                make_shoc_coords(tgt.crse_box, geom[tgt.crse_lev], sh.x_blk, sh.y_blk);
+            } else {
+                make_blk_coords(tgt.les_lev, tgt.eval_box, tgt.ref_ratio[0], tgt.ref_ratio[1], sh.x_blk, sh.y_blk);
+            }
+            spec.shoc_groups.push_back(std::move(sh));
         }
-        spec.shoc_groups.push_back(std::move(sh));
     }
 
     // 3. Validate existing NetCDF file strictly BEFORE any on-disk truncation/rewrite.

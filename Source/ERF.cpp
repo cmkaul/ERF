@@ -5696,10 +5696,35 @@ ERF::ReadParameters ()
         pp.queryAdd("hoc_qc_threshold", hoc_diag_cfg.qc_threshold);
         pp.queryAdd("hoc_var_floor", hoc_diag_cfg.var_floor);
         pp.queryAdd("hoc_check_consistency", hoc_diag_cfg.check_consistency);
+        const bool has_diag_level_key  = pp.contains("hoc_diag_level");
+        const bool has_diag_levels_key = pp.contains("hoc_diag_levels");
+        if (has_diag_level_key && has_diag_levels_key) {
+            Abort("Specify only one of erf.hoc_diag_level or erf.hoc_diag_levels");
+        }
         pp.queryAdd("hoc_diag_level", hoc_diag_cfg.diag_level);
+        if (has_diag_levels_key) {
+            pp.getarr("hoc_diag_levels", hoc_diag_cfg.diag_levels);
+            if (hoc_diag_cfg.diag_levels.empty()) {
+                Abort("erf.hoc_diag_levels must contain at least one AMR level");
+            }
+            std::sort(hoc_diag_cfg.diag_levels.begin(), hoc_diag_cfg.diag_levels.end());
+            for (size_t i = 0; i < hoc_diag_cfg.diag_levels.size(); ++i) {
+                const int lv = hoc_diag_cfg.diag_levels[i];
+                if (lv < 0 || lv > max_level) {
+                    Abort("erf.hoc_diag_levels entry " + std::to_string(lv)
+                          + " out of range [0, amr.max_level]");
+                }
+                if (i > 0 && lv == hoc_diag_cfg.diag_levels[i - 1]) {
+                    Abort("erf.hoc_diag_levels contains duplicate level " + std::to_string(lv));
+                }
+            }
+            hoc_diag_cfg.diag_level = hoc_diag_cfg.diag_levels.back();
+        }
+        pp.queryAdd("hoc_crse_level", hoc_diag_cfg.crse_level);
         pp.queryAdd("hoc_diag_margin", hoc_diag_cfg.diag_margin);
         pp.queryAdd("hoc_shoc_compare", hoc_diag_cfg.shoc_compare);
         pp.queryAdd("hoc_shoc_apriori", hoc_diag_cfg.shoc_apriori);
+        pp.queryAdd("hoc_shoc_apriori_all_blocks", hoc_diag_cfg.shoc_apriori_all_blocks);
         pp.queryAdd("hoc_shoc_apriori_tke_source", hoc_diag_cfg.shoc_apriori_tke_source);
         if (hoc_diag_cfg.qc_threshold < zero) {
             Abort("erf.hoc_qc_threshold must be non-negative");
@@ -5710,6 +5735,21 @@ ERF::ReadParameters ()
         if (hoc_diag_cfg.diag_level < 0 || hoc_diag_cfg.diag_level > max_level) {
             Abort("erf.hoc_diag_level must be in [0, amr.max_level]");
         }
+        const auto resolved_levels = hoc_diag_cfg.resolved_diag_levels();
+        if (hoc_diag_cfg.is_multi_level() && resolved_levels.front() == 0) {
+            Abort("erf.hoc_diag_levels with multiple levels requires all levels > 0 (nested LES levels)");
+        }
+        if (hoc_diag_cfg.crse_level >= 0) {
+            if (hoc_diag_cfg.crse_level > max_level) {
+                Abort("erf.hoc_crse_level must be in [0, amr.max_level]");
+            }
+            if (resolved_levels.front() > 0 && hoc_diag_cfg.crse_level >= resolved_levels.front()) {
+                Abort("erf.hoc_crse_level must be strictly less than min(erf.hoc_diag_levels)");
+            }
+            if (resolved_levels.front() == 0 && hoc_diag_cfg.crse_level != 0) {
+                Abort("erf.hoc_crse_level must be 0 when erf.hoc_diag_level == 0");
+            }
+        }
         if (hoc_diag_cfg.diag_margin < 0) {
             Abort("erf.hoc_diag_margin must be non-negative");
         }
@@ -5717,8 +5757,8 @@ ERF::ReadParameters ()
             hoc_diag_cfg.shoc_apriori_tke_source != "shoc_carried") {
             Abort("erf.hoc_shoc_apriori_tke_source must be 'les_total' or 'shoc_carried'");
         }
-        if (hoc_diag_cfg.shoc_compare && hoc_diag_cfg.diag_level == 0) {
-            Abort("erf.hoc_shoc_compare requires erf.hoc_diag_level > 0");
+        if (hoc_diag_cfg.shoc_compare && resolved_levels.front() == 0) {
+            Abort("erf.hoc_shoc_compare requires erf.hoc_diag_level(s) > 0");
         }
         if (pp.contains("hoc_coarse_blocks")) {
             pp.getarr("hoc_coarse_blocks", hoc_diag_cfg.coarse_blocks);

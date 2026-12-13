@@ -600,9 +600,12 @@ ERF::WriteCheckpointFile () const
             VisMF::Write(shoc_carried, MultiFabFileFullPrefix(lev, checkpointname, "Level_", "ShocCarried"));
         }
 
-        if (lev == 0 && hoc_apriori_shoc_driver && hoc_apriori_shoc_driver->has_carried_state()) {
-            hoc_apriori_shoc_driver->write_carried_state_checkpoint(
-                checkpointname + "/HocShocCarried");
+        if (lev == 0) {
+            for (const auto& kv : hoc_apriori_shoc_drivers) {
+                if (kv.second && kv.second->has_carried_state()) {
+                    kv.second->write_carried_state_checkpoint(checkpointname + "/" + kv.first);
+                }
+            }
         }
 
         IntVect ng = mapfac[lev][MapFacType::m_x]->nGrowVect();
@@ -2361,14 +2364,21 @@ ERF::ReadCheckpointFile ()
             }
         }
 
-        if (lev == 0 && hoc_diag_cfg.enabled() && hoc_diag_cfg.shoc_apriori) {
-            const int lev_crse = (hoc_diag_cfg.diag_level > 0) ? (hoc_diag_cfg.diag_level - 1) : 0;
-            if (!hoc_apriori_shoc_driver) {
-                hoc_apriori_shoc_driver = std::make_unique<ShocDriver>(lev_crse, solverChoice);
+        if (lev == finest_level && hoc_diag_cfg.enabled() && hoc_diag_cfg.shoc_apriori) {
+            Vector<IntVect> rr_vec;
+            rr_vec.reserve(std::max(0, finest_level));
+            for (int l = 0; l < finest_level; ++l) { rr_vec.push_back(refRatio(l)); }
+            const auto plan = hoc_diag::build_hoc_evaluation_plan(
+                hoc_diag_cfg, finest_level, geom, grids, rr_vec);
+            hoc_apriori_carried_restored.clear();
+            for (const auto& tgt : plan.apriori_targets) {
+                auto& drv_ptr = hoc_apriori_shoc_drivers[tgt.chk_name];
+                if (!drv_ptr) {
+                    drv_ptr = std::make_unique<ShocDriver>(tgt.crse_lev, solverChoice);
+                }
+                hoc_apriori_carried_restored[tgt.chk_name] =
+                    drv_ptr->read_carried_state_checkpoint(restart_chkfile + "/" + tgt.chk_name);
             }
-            hoc_apriori_carried_restored =
-                hoc_apriori_shoc_driver->read_carried_state_checkpoint(
-                    restart_chkfile + "/HocShocCarried");
         }
 
         IntVect ng = mapfac[lev][MapFacType::m_x]->nGrowVect();
