@@ -205,8 +205,7 @@ P3Warm::Apply_Shoc_Cloud_Number_Closure (MultiFab& cons,
                 // Evaluate zero-droplet activation trigger on pre-projection nc_capped.
                 ncnuc = erf_p3_warm::compute_shoc_subgrid_activation(
                     qc_val, nc_capped, nc_capped, T_val, p_val, es, sup,
-                    fc, shoc_cell.shoc_cond, shoc_cell.w_sec, dt_shoc,
-                    opts.shoc_w_min, opts.aerosol_n1, opts.aerosol_n2);
+                    fc, shoc_cell.shoc_cond, shoc_cell.w_sec, dt_shoc, opts);
                 ncevp = erf_p3_warm::compute_shoc_evap_number_sink(
                     qc_val, nc_capped, shoc_cell.shoc_evap, dt_shoc);
 

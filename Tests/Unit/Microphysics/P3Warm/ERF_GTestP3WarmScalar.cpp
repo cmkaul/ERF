@@ -322,4 +322,86 @@ TEST(P3WarmScalar, DistinctOldAndCurrentVaporLimiterConservesTotalWaterBeforeCli
     EXPECT_NEAR(r.state.qv + r.state.qc + r.state.qr, st.qv + st.qc + st.qr, kAbsTol);
 }
 
+TEST(P3WarmScalar, NonShocPrescribedNcInitiatesCloudAndRuntimeAerosolControlsActivation)
+{
+    const P3RainTableView tbl = make_host_rain_table_view(false);
+
+    // 1) Non-SHOC prescribed-Nc mode must initiate cloud mass from clear supersaturated air
+    //    (matching upstream P3 log_predictNc = .false. cloud-initiation behavior).
+    P3WarmState st_clear;
+    st_clear.p = Real(90000.0);
+    st_clear.theta = Real(295.0);
+    const P3ThermoState th0 = compute_thermodynamics(st_clear);
+    st_clear.qv = th0.qvs * Real(1.01); // 1% supersaturated, qc == 0
+    st_clear.qc = Real(0.0);
+    st_clear.nc = Real(0.0);
+    st_clear.qr = Real(0.0);
+    st_clear.nr = Real(0.0);
+
+    P3HostForcing host;
+    host.qv_old = st_clear.qv;
+    host.theta_old = st_clear.theta;
+
+    P3WarmOptions opts_presc;
+    opts_presc.prescribe_nc = true;
+    opts_presc.prescribed_nc_cm3 = Real(150.0);
+    const P3ShocCellContext no_shoc{};
+    const Real dt = Real(2.0);
+
+    const P3CellStepResult res_presc = warm_rain_cell_step(st_clear, dt, host, tbl, opts_presc, no_shoc);
+    EXPECT_GT(res_presc.constrained_rates.qcnuc, Real(0.0));
+    EXPECT_GT(res_presc.state.qc, qsmall);
+    EXPECT_NEAR(res_presc.state.nc,
+                prescribed_nc_mixing_ratio(opts_presc.prescribed_nc_cm3, th0.rho, Real(1.0)),
+                Real(1.0e-3) * res_presc.state.nc);
+    EXPECT_NEAR(res_presc.state.qv + res_presc.state.qc, st_clear.qv, kAbsTol);
+
+    // 2) Runtime-configurable aerosol size/width/chemistry parameters must directly control
+    //    both standalone P3 activation and SHOC Option B ARG subgrid activation.
+    P3WarmOptions opts_large_aer;
+    opts_large_aer.aerosol_n1 = Real(200.0e6);
+    opts_large_aer.aerosol_rm1 = Real(80.0e-9);
+    opts_large_aer.aerosol_sig1 = Real(1.6);
+
+    P3WarmOptions opts_small_aer = opts_large_aer;
+    opts_small_aer.aerosol_rm1 = Real(15.0e-9); // much higher critical supersaturation
+    opts_small_aer.aerosol_sig1 = Real(1.2);
+
+    const Real supersat = Real(0.003); // 0.3% supersaturation
+    Real q_lg = 0.0, n_lg = 0.0, q_sm = 0.0, n_sm = 0.0;
+    compute_activation(supersat, Real(0.0), th0.T, dt, false, opts_large_aer, q_lg, n_lg);
+    compute_activation(supersat, Real(0.0), th0.T, dt, false, opts_small_aer, q_sm, n_sm);
+    EXPECT_GT(n_lg, Real(10.0) * n_sm);
+
+    // Direct B_act / hygroscopicity override: more hygroscopic aerosol lowers S_crit -> higher activation
+    P3WarmOptions opts_low_b = opts_large_aer;
+    opts_low_b.aerosol_rm1 = Real(30.0e-9);
+    opts_low_b.aerosol_bact = Real(0.1);
+    P3WarmOptions opts_high_b = opts_low_b;
+    opts_high_b.aerosol_bact = Real(1.0);
+    Real q_lb = 0.0, n_lb = 0.0, q_hb = 0.0, n_hb = 0.0;
+    compute_activation(supersat, Real(0.0), th0.T, dt, false, opts_low_b, q_lb, n_lb);
+    compute_activation(supersat, Real(0.0), th0.T, dt, false, opts_high_b, q_hb, n_hb);
+    EXPECT_GT(n_hb, n_lb);
+
+    // Second mode activation (CM1-style bimodal distribution) must contribute when aerosol_n2 > 0
+    P3WarmOptions opts_mode2 = opts_small_aer;
+    opts_mode2.aerosol_n2 = Real(65.0e6);
+    opts_mode2.aerosol_rm2 = Real(60.0e-9);
+    opts_mode2.aerosol_sig2 = Real(1.7);
+    opts_mode2.aerosol_vi = Real(2.0);
+    opts_mode2.aerosol_epsm = Real(1.0);
+    opts_mode2.aerosol_rho = Real(1780.0);
+    opts_mode2.aerosol_molw = Real(0.115);
+    Real q_bi = 0.0, n_bi = 0.0;
+    compute_activation(supersat, Real(0.0), th0.T, dt, false, opts_mode2, q_bi, n_bi);
+    EXPECT_GT(n_bi, n_sm + Real(1.0e7) / dt);
+
+    // SHOC Option B ARG S_max must also respond to runtime aerosol_rm1 / aerosol_sig1 / aerosol_bact
+    const Real smax_lg = compute_shoc_arg_smax(Real(0.5), th0.T, st_clear.p, th0.es, opts_large_aer);
+    const Real smax_sm = compute_shoc_arg_smax(Real(0.5), th0.T, st_clear.p, th0.es, opts_small_aer);
+    EXPECT_GT(smax_lg, Real(0.0));
+    EXPECT_GT(smax_sm, smax_lg);
+}
+
 } // namespace

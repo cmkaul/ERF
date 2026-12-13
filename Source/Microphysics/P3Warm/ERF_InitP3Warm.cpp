@@ -70,7 +70,21 @@ read_p3_warm_options (erf_p3_warm::P3WarmOptions& opts)
     pp.query("shoc_min_cldfrac",         opts.shoc_min_cldfrac);
     pp.query("shoc_w_min",               opts.shoc_w_min);
     pp.query("aerosol_n1",               opts.aerosol_n1);
+    pp.query("aerosol_rm1",              opts.aerosol_rm1);
+    pp.query("aerosol_sig1",             opts.aerosol_sig1);
     pp.query("aerosol_n2",               opts.aerosol_n2);
+    pp.query("aerosol_rm2",              opts.aerosol_rm2);
+    pp.query("aerosol_sig2",             opts.aerosol_sig2);
+    pp.query("aerosol_osm",              opts.aerosol_osm);
+    pp.query("aerosol_vi",               opts.aerosol_vi);
+    pp.query("aerosol_epsm",             opts.aerosol_epsm);
+    pp.query("aerosol_rho",              opts.aerosol_rho);
+    pp.query("aerosol_molw",             opts.aerosol_molw);
+    if (pp.query("aerosol_bact", opts.aerosol_bact)) {
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            opts.aerosol_bact > Real(0.0),
+            "erf.p3_warm.aerosol_bact must be strictly positive when specified");
+    }
     pp.query("do_sedimentation",         opts.do_sedimentation);
 }
 
@@ -89,6 +103,19 @@ validate_p3_warm_options (const erf_p3_warm::P3WarmOptions& opts)
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
         opts.aerosol_n1 >= Real(0.0) && opts.aerosol_n2 >= Real(0.0),
         "erf.p3_warm.aerosol_n1 and aerosol_n2 must be non-negative");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        opts.aerosol_rm1 > Real(0.0) && opts.aerosol_rm2 > Real(0.0),
+        "erf.p3_warm.aerosol_rm1 and aerosol_rm2 must be positive");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        opts.aerosol_sig1 > Real(1.0) && opts.aerosol_sig2 > Real(1.0),
+        "erf.p3_warm.aerosol_sig1 and aerosol_sig2 must be > 1.0");
+    if (opts.aerosol_bact <= Real(0.0)) {
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            opts.aerosol_osm > Real(0.0) && opts.aerosol_vi > Real(0.0) &&
+            opts.aerosol_epsm > Real(0.0) && opts.aerosol_epsm <= Real(1.0) &&
+            opts.aerosol_rho > Real(0.0) && opts.aerosol_molw > Real(0.0),
+            "erf.p3_warm aerosol chemistry parameters (osm, vi, epsm in (0,1], rho, molw) must be valid");
+    }
 }
 
 void

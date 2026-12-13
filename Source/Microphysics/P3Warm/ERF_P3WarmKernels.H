@@ -47,21 +47,21 @@ inline constexpr amrex::Real r_act_drop     = amrex::Real(1.0e-6);              
 inline constexpr amrex::Real cons3          = amrex::Real(1.0) / (cons2 * r_aut_drop * r_aut_drop * r_aut_drop);
 inline constexpr amrex::Real cons7          = cons2 * r_act_drop * r_act_drop * r_act_drop;
 
-// Aerosol activation parameters from P3_INIT
-inline constexpr amrex::Real mw             = amrex::Real(0.018);                 // [kg mol^-1]
-inline constexpr amrex::Real osm            = amrex::Real(1.0);                   // [1]
-inline constexpr amrex::Real vi             = amrex::Real(3.0);                   // [1]
-inline constexpr amrex::Real epsm           = amrex::Real(0.9);                   // [1]
-inline constexpr amrex::Real rho_aer        = amrex::Real(1777.0);                // [kg m^-3]
-inline constexpr amrex::Real map_aer        = amrex::Real(0.132);                 // [kg mol^-1]
-inline constexpr amrex::Real rr_univ        = amrex::Real(8.3145);                // [J mol^-1 K^-1]
-inline constexpr amrex::Real bact           = vi * osm * epsm * mw * rho_aer / (map_aer * rho_w);
-inline constexpr amrex::Real i_rm1          = amrex::Real(2.0e7);                 // [m^-1]
-inline constexpr amrex::Real sig1           = amrex::Real(2.0);                   // [1]
-inline constexpr amrex::Real nanew1_default = amrex::Real(300.0e6);               // [# kg^-1]
-inline constexpr amrex::Real i_rm2          = amrex::Real(7.6923076e5);           // [m^-1]
-inline constexpr amrex::Real sig2           = amrex::Real(2.5);                   // [1]
-inline constexpr amrex::Real nanew2_default = amrex::Real(0.0);                   // [# kg^-1]
+// Default aerosol activation parameters from P3 v5.5.2 P3_INIT (ammonium sulfate);
+// all mode and chemistry values are runtime-configurable via erf.p3_warm.* in P3WarmOptions.
+inline constexpr amrex::Real mw                  = amrex::Real(0.018);                       // [kg mol^-1]
+inline constexpr amrex::Real rr_univ             = amrex::Real(8.3145);                      // [J mol^-1 K^-1]
+inline constexpr amrex::Real osm_default         = amrex::Real(1.0);                         // [1]
+inline constexpr amrex::Real vi_default          = amrex::Real(3.0);                         // [1]
+inline constexpr amrex::Real epsm_default        = amrex::Real(0.9);                         // [1]
+inline constexpr amrex::Real rho_aer_default     = amrex::Real(1777.0);                      // [kg m^-3]
+inline constexpr amrex::Real map_aer_default     = amrex::Real(0.132);                       // [kg mol^-1]
+inline constexpr amrex::Real rm1_default         = amrex::Real(1.0) / amrex::Real(2.0e7);    // 50 nm [m]
+inline constexpr amrex::Real sig1_default        = amrex::Real(2.0);                         // [1]
+inline constexpr amrex::Real nanew1_default      = amrex::Real(300.0e6);                     // [# kg^-1]
+inline constexpr amrex::Real rm2_default         = amrex::Real(1.0) / amrex::Real(7.6923076e5); // 1.3 um [m]
+inline constexpr amrex::Real sig2_default        = amrex::Real(2.5);                         // [1]
+inline constexpr amrex::Real nanew2_default      = amrex::Real(0.0);                         // [# kg^-1]
 
 // ============================================================================
 // 2. Configuration Types and Data Structures
@@ -92,8 +92,23 @@ struct P3WarmOptions
     bool                    shoc_use_subgrid_cldfrac = true;
     amrex::Real             shoc_min_cldfrac         = amrex::Real(1.0e-4);
     amrex::Real             shoc_w_min               = amrex::Real(0.1);     // [m s^-1]
+
+    // Runtime-configurable lognormal aerosol modes (mode 1 and mode 2)
     amrex::Real             aerosol_n1               = nanew1_default;       // [# kg^-1]
+    amrex::Real             aerosol_rm1              = rm1_default;          // [m] geometric mean radius
+    amrex::Real             aerosol_sig1             = sig1_default;         // [1] geometric std dev (> 1)
     amrex::Real             aerosol_n2               = nanew2_default;       // [# kg^-1]
+    amrex::Real             aerosol_rm2              = rm2_default;          // [m] geometric mean radius
+    amrex::Real             aerosol_sig2             = sig2_default;         // [1] geometric std dev (> 1)
+
+    // Runtime-configurable aerosol chemistry / hygroscopicity (Kohler B_act / kappa)
+    amrex::Real             aerosol_osm              = osm_default;          // [1] osmotic coefficient
+    amrex::Real             aerosol_vi               = vi_default;           // [1] ions per dissolved molecule
+    amrex::Real             aerosol_epsm             = epsm_default;         // [1] soluble mass fraction
+    amrex::Real             aerosol_rho              = rho_aer_default;      // [kg m^-3] dry aerosol density
+    amrex::Real             aerosol_molw             = map_aer_default;      // [kg mol^-1] soluble molar mass
+    amrex::Real             aerosol_bact             = amrex::Real(-1.0);    // [1] direct B_act override when > 0
+
     bool                    do_sedimentation         = true;
 
     AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
@@ -101,6 +116,16 @@ struct P3WarmOptions
     {
         return (rain_evap_number == P3RainEvapNumberClosure::PublishedGamma0p5)
             ? amrex::Real(0.5) : amrex::Real(1.0);
+    }
+
+    AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+    amrex::Real effective_aerosol_bact () const noexcept
+    {
+        if (aerosol_bact > amrex::Real(0.0)) {
+            return aerosol_bact;
+        }
+        return aerosol_vi * aerosol_osm * aerosol_epsm * mw * aerosol_rho
+             / (aerosol_molw * rho_w);
     }
 };
 
@@ -722,13 +747,38 @@ P3PSDProjection project_state_to_psd_realizable (const P3WarmState& state,
 // ============================================================================
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real compute_prescribed_cloud_initiation (amrex::Real sup_old,
+                                                 amrex::Real qc,
+                                                 amrex::Real qv_ref,
+                                                 amrex::Real T,
+                                                 amrex::Real p,
+                                                 amrex::Real rho,
+                                                 amrex::Real dt,
+                                                 amrex::Real prescribed_nc_cm3,
+                                                 bool is_first_step) noexcept
+{
+    if (is_first_step || sup_old <= amrex::Real(1.0e-6) || dt <= amrex::Real(0.0)) {
+        return amrex::Real(0.0);
+    }
+    const amrex::Real nc_target = prescribed_nc_mixing_ratio(prescribed_nc_cm3, rho, amrex::Real(1.0));
+    const amrex::Real dum_init  = amrex::max(amrex::Real(0.0), nc_target * cons7 - qc);
+    if (dum_init <= amrex::Real(0.0)) {
+        return amrex::Real(0.0);
+    }
+    const amrex::Real qvs_now = qv_sat(T, p, false);
+    const amrex::Real dqsdT   = lv * qvs_now / (rv * T * T);
+    const amrex::Real ab      = amrex::Real(1.0) + dqsdT * lv / cp;
+    const amrex::Real sat_cap = amrex::max(amrex::Real(0.0), (qv_ref - qvs_now) / ab);
+    return amrex::min(dum_init, sat_cap) / dt;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 void compute_activation (amrex::Real supersat,
                          amrex::Real nc,
                          amrex::Real T,
                          amrex::Real dt,
                          bool is_first_step,
-                         amrex::Real nanew1,
-                         amrex::Real nanew2,
+                         const P3WarmOptions& opts,
                          amrex::Real& qcnuc,
                          amrex::Real& ncnuc) noexcept
 {
@@ -738,27 +788,52 @@ void compute_activation (amrex::Real supersat,
         return;
     }
 
-    const amrex::Real inv_sqrt_b = amrex::Real(1.0) / std::sqrt(bact);
-    const amrex::Real sigvl = amrex::Real(0.0761) - amrex::Real(1.55e-4) * (T - t0);
+    const amrex::Real nanew1 = opts.aerosol_n1;
+    const amrex::Real nanew2 = opts.aerosol_n2;
+    if (nanew1 <= amrex::Real(0.0) && nanew2 <= amrex::Real(0.0)) {
+        qcnuc = amrex::Real(0.0);
+        ncnuc = amrex::Real(0.0);
+        return;
+    }
+
+    const amrex::Real bact_eff = opts.effective_aerosol_bact();
+    if (bact_eff <= amrex::Real(0.0)) {
+        qcnuc = amrex::Real(0.0);
+        ncnuc = amrex::Real(0.0);
+        return;
+    }
+
+    const amrex::Real inv_sqrt_b = amrex::Real(1.0) / std::sqrt(bact_eff);
+    const amrex::Real sigvl = amrex::max(amrex::Real(1.0e-3),
+                                         amrex::Real(0.0761) - amrex::Real(1.55e-4) * (T - t0));
     const amrex::Real aact = amrex::Real(2.0) * mw * sigvl / (rho_w * rr_univ * T);
 
-    const amrex::Real sm1 = amrex::Real(2.0) * inv_sqrt_b
-                          * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * i_rm1, amrex::Real(1.5));
-    const amrex::Real sm2 = amrex::Real(2.0) * inv_sqrt_b
-                          * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * i_rm2, amrex::Real(1.5));
-    const amrex::Real uu1 = amrex::Real(2.0) * std::log(sm1 / supersat)
-                          / (amrex::Real(4.242) * std::log(sig1));
-    const amrex::Real uu2 = amrex::Real(2.0) * std::log(sm2 / supersat)
-                          / (amrex::Real(4.242) * std::log(sig2));
+    amrex::Real act1 = amrex::Real(0.0);
+    if (nanew1 > amrex::Real(0.0)) {
+        const amrex::Real inv_rm1 = amrex::Real(1.0) / opts.aerosol_rm1;
+        const amrex::Real sm1 = amrex::Real(2.0) * inv_sqrt_b
+                              * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * inv_rm1, amrex::Real(1.5));
+        const amrex::Real uu1 = amrex::Real(2.0) * std::log(sm1 / supersat)
+                              / (amrex::Real(4.242) * std::log(opts.aerosol_sig1));
+        act1 = nanew1 * amrex::Real(0.5) * (amrex::Real(1.0) - std::erf(uu1));
+    }
 
-    const amrex::Real act1 = nanew1 * amrex::Real(0.5) * (amrex::Real(1.0) - std::erf(uu1));
-    const amrex::Real act2 = nanew2 * amrex::Real(0.5) * (amrex::Real(1.0) - std::erf(uu2));
+    amrex::Real act2 = amrex::Real(0.0);
+    if (nanew2 > amrex::Real(0.0)) {
+        const amrex::Real inv_rm2 = amrex::Real(1.0) / opts.aerosol_rm2;
+        const amrex::Real sm2 = amrex::Real(2.0) * inv_sqrt_b
+                              * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * inv_rm2, amrex::Real(1.5));
+        const amrex::Real uu2 = amrex::Real(2.0) * std::log(sm2 / supersat)
+                              / (amrex::Real(4.242) * std::log(opts.aerosol_sig2));
+        act2 = nanew2 * amrex::Real(0.5) * (amrex::Real(1.0) - std::erf(uu2));
+    }
+
     const amrex::Real target = amrex::min(nanew1 + nanew2, act1 + act2);
     ncnuc = amrex::max(amrex::Real(0.0), (target - nc) / dt);
     qcnuc = is_first_step ? amrex::Real(0.0) : (ncnuc * cons7);
 }
 
-// Option B: Abdul-Razzak & Ghan (2000) subgrid activation using P3's exact
+// Option B: Abdul-Razzak & Ghan (2000) subgrid activation using the runtime-configured
 // lognormal aerosol modes and SHOC's subgrid updraft variance w_sec.
 // Activation only produces droplet number (qcnuc = 0) because SHOC owns cloud mass.
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
@@ -766,13 +841,19 @@ amrex::Real compute_shoc_arg_smax (amrex::Real w_star,
                                    amrex::Real T,
                                    amrex::Real p,
                                    amrex::Real es,
-                                   amrex::Real nanew1,
-                                   amrex::Real nanew2) noexcept
+                                   const P3WarmOptions& opts) noexcept
 {
+    const amrex::Real nanew1 = opts.aerosol_n1;
+    const amrex::Real nanew2 = opts.aerosol_n2;
     if (w_star <= amrex::Real(0.0) || T <= amrex::Real(0.0) || p <= amrex::Real(0.0) || es <= amrex::Real(0.0)) {
         return amrex::Real(0.0);
     }
     if (nanew1 <= amrex::Real(0.0) && nanew2 <= amrex::Real(0.0)) {
+        return amrex::Real(0.0);
+    }
+
+    const amrex::Real bact_eff = opts.effective_aerosol_bact();
+    if (bact_eff <= amrex::Real(0.0)) {
         return amrex::Real(0.0);
     }
 
@@ -792,7 +873,7 @@ amrex::Real compute_shoc_arg_smax (amrex::Real w_star,
     const amrex::Real sigvl = amrex::max(amrex::Real(1.0e-3),
                                          amrex::Real(0.0761) - amrex::Real(1.55e-4) * (T - t0));
     const amrex::Real aact = amrex::Real(2.0) * mw * sigvl / (rho_w * rr_univ * T);
-    const amrex::Real inv_sqrt_b = amrex::Real(1.0) / std::sqrt(bact);
+    const amrex::Real inv_sqrt_b = amrex::Real(1.0) / std::sqrt(bact_eff);
 
     const amrex::Real aw_over_G = alpha * w_star / G_coeff;
     const amrex::Real sqrt_aw_over_G = std::sqrt(aw_over_G);
@@ -801,22 +882,24 @@ amrex::Real compute_shoc_arg_smax (amrex::Real w_star,
 
     amrex::Real inv_smax_sq = amrex::Real(0.0);
     if (nanew1 > amrex::Real(0.0)) {
-        const amrex::Real ln_s1 = std::log(sig1);
+        const amrex::Real inv_rm1 = amrex::Real(1.0) / opts.aerosol_rm1;
+        const amrex::Real ln_s1 = std::log(opts.aerosol_sig1);
         const amrex::Real f1 = amrex::Real(0.5) * std::exp(amrex::Real(2.5) * ln_s1 * ln_s1);
         const amrex::Real g1 = amrex::Real(1.0) + amrex::Real(0.25) * ln_s1;
         const amrex::Real sm1 = amrex::Real(2.0) * inv_sqrt_b
-                              * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * i_rm1, amrex::Real(1.5));
+                              * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * inv_rm1, amrex::Real(1.5));
         const amrex::Real eta1 = aw_over_G_32 / (amrex::Real(2.0) * pi * rho_w * gamma_arg * nanew1);
         const amrex::Real sm1_sq = sm1 * sm1;
         inv_smax_sq += (f1 * std::pow(zeta / eta1, amrex::Real(1.5))
                       + g1 * std::pow(sm1_sq / (eta1 + amrex::Real(3.0) * zeta), amrex::Real(0.75))) / sm1_sq;
     }
     if (nanew2 > amrex::Real(0.0)) {
-        const amrex::Real ln_s2 = std::log(sig2);
+        const amrex::Real inv_rm2 = amrex::Real(1.0) / opts.aerosol_rm2;
+        const amrex::Real ln_s2 = std::log(opts.aerosol_sig2);
         const amrex::Real f2 = amrex::Real(0.5) * std::exp(amrex::Real(2.5) * ln_s2 * ln_s2);
         const amrex::Real g2 = amrex::Real(1.0) + amrex::Real(0.25) * ln_s2;
         const amrex::Real sm2 = amrex::Real(2.0) * inv_sqrt_b
-                              * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * i_rm2, amrex::Real(1.5));
+                              * std::pow(aact * (amrex::Real(1.0) / amrex::Real(3.0)) * inv_rm2, amrex::Real(1.5));
         const amrex::Real eta2 = aw_over_G_32 / (amrex::Real(2.0) * pi * rho_w * gamma_arg * nanew2);
         const amrex::Real sm2_sq = sm2 * sm2;
         inv_smax_sq += (f2 * std::pow(zeta / eta2, amrex::Real(1.5))
@@ -841,9 +924,7 @@ amrex::Real compute_shoc_subgrid_activation (amrex::Real qc,
                                              amrex::Real shoc_cond,
                                              amrex::Real w_sec,
                                              amrex::Real dt,
-                                             amrex::Real w_min,
-                                             amrex::Real nanew1,
-                                             amrex::Real nanew2) noexcept
+                                             const P3WarmOptions& opts) noexcept
 {
     if (qc < qsmall || dt <= amrex::Real(0.0)) {
         return amrex::Real(0.0);
@@ -860,8 +941,8 @@ amrex::Real compute_shoc_subgrid_activation (amrex::Real qc,
         return amrex::Real(0.0);
     }
 
-    const amrex::Real w_star = amrex::max(w_min, std::sqrt(amrex::max(amrex::Real(0.0), w_sec)));
-    const amrex::Real smax = compute_shoc_arg_smax(w_star, T, p, es, nanew1, nanew2);
+    const amrex::Real w_star = amrex::max(opts.shoc_w_min, std::sqrt(amrex::max(amrex::Real(0.0), w_sec)));
+    const amrex::Real smax = compute_shoc_arg_smax(w_star, T, p, es, opts);
     const amrex::Real s_eff = amrex::max(smax, amrex::max(amrex::Real(0.0), sup_old));
     if (s_eff <= amrex::Real(1.0e-6)) {
         return amrex::Real(0.0);
@@ -871,7 +952,7 @@ amrex::Real compute_shoc_subgrid_activation (amrex::Real qc,
     const amrex::Real nc_base = zero_pre_proj ? nc_pre_proj : nc;
     amrex::Real dummy_qcnuc = amrex::Real(0.0);
     amrex::Real ncnuc_in = amrex::Real(0.0);
-    compute_activation(s_eff, nc_base / fc, T, dt, /*is_first_step=*/true, nanew1, nanew2,
+    compute_activation(s_eff, nc_base / fc, T, dt, /*is_first_step=*/true, opts,
                        dummy_qcnuc, ncnuc_in);
     // If PSD repair already seeded a positive nc > nc_base on a zero-droplet cloud,
     // subtract the pre-seeded portion so total updated nc matches the physical target.
@@ -1058,19 +1139,25 @@ P3WarmRates compute_warm_raw_rates (const P3WarmState& state,
     const amrex::Real nc_orig = (nc_pre_proj >= amrex::Real(0.0)) ? nc_pre_proj : state.nc;
 
     if (prescribed_nc) {
-        r.qcnuc = amrex::Real(0.0);
+        // Under SHOC Option A (do_cloud_cond == false), SHOC owns cloud condensation so qcnuc = 0.
+        // In non-SHOC prescribed-Nc mode (do_cloud_cond == true), seed initial cloud mass in
+        // supersaturated air matching upstream P3's log_predictNc = .false. branch.
         r.ncnuc = amrex::Real(0.0);
+        r.qcnuc = do_cloud_cond
+            ? compute_prescribed_cloud_initiation(
+                sup_old, state.qc, host.qv_old, thermo_eval.T, state.p, thermo_eval.rho,
+                dt, opts.prescribed_nc_cm3, is_first_step)
+            : amrex::Real(0.0);
     } else if (do_cloud_cond) {
         compute_activation(sup_old, state.nc, thermo_eval.T, dt, is_first_step,
-                           opts.aerosol_n1, opts.aerosol_n2, r.qcnuc, r.ncnuc);
+                           opts, r.qcnuc, r.ncnuc);
     } else if (shoc_ctx.apply_shoc_nc_sources) {
         // Option B: SHOC-coupled prognostic Nc via ARG subgrid activation and
         // partial-evaporation inhomogeneous-mixing sink.
         r.qcnuc = amrex::Real(0.0);
         r.ncnuc = compute_shoc_subgrid_activation(
             state.qc, state.nc, nc_orig, thermo_eval.T, state.p, thermo_eval.es,
-            sup_old, fc, shoc_ctx.shoc_cond, shoc_ctx.w_sec, dt,
-            opts.shoc_w_min, opts.aerosol_n1, opts.aerosol_n2);
+            sup_old, fc, shoc_ctx.shoc_cond, shoc_ctx.w_sec, dt, opts);
         r.ncevp = compute_shoc_evap_number_sink(state.qc, state.nc, shoc_ctx.shoc_evap, dt);
     } else {
         // Pre-dycore SHOC cloud-number closure already applied activation/evaporation
