@@ -90,7 +90,7 @@ TEST(WSMEffectiveRadius, BackgroundWithoutMassOrNumber)
     EXPECT_EQ(WSMRadius::wdm6_cloud_effective_radius(Real(1.0e-3), Real(0.0), Real(1.0)), WSMRadius::rel_bg);
 }
 
-TEST(WSMEffectiveRadius, CallableOnDevice)
+static void run_WSMEffectiveRadius_CallableOnDevice ()
 {
     amrex::Gpu::DeviceVector<Real> out(3);
     Real* o = out.data();
@@ -106,3 +106,4 @@ TEST(WSMEffectiveRadius, CallableOnDevice)
     EXPECT_NEAR(h[1], WSMRadius::wsm6_cloud_effective_radius(Real(1.0e-3), Real(1.1)), rel_tol() * h[1]);
     EXPECT_NEAR(h[2], WSMRadius::wdm6_cloud_effective_radius(Real(1.0e-3), Real(1.0e8), Real(1.1)), rel_tol() * h[2]);
 }
+TEST(WSMEffectiveRadius, CallableOnDevice) { run_WSMEffectiveRadius_CallableOnDevice(); }

@@ -66,7 +66,7 @@ Real ice_effective_radius (const Real qi, const Real rho) noexcept
     if (rqi <= r1) { return rei_bg; }
     const Real ni = wsm_ice_number(qi, rho, qmin);
     const Real diai = Real(11.9) * std::sqrt(rqi / ni);
-    return amrex::Clamp(Real(0.75) * Real(0.163) * diai * Real(1.0e6), rei_min, rei_max);
+    return amrex::Clamp(Real(0.75) * Real(0.163) * diai * Real(1.0e6), Real(rei_min), Real(rei_max));
 }
 
 /**
@@ -82,7 +82,7 @@ Real wsm6_cloud_effective_radius (const Real qc, const Real rho) noexcept
     if (rqc <= r1) { return rel_bg; }
     const Real pidnc = amrex::Math::pi<Real>() * denr / Real(6.0);
     const Real lamdac = std::cbrt(pidnc * nc0 / rqc);
-    return amrex::Clamp(Real(1.5) / lamdac * Real(1.0e6), rel_min, rel_max);
+    return amrex::Clamp(Real(1.5) / lamdac * Real(1.0e6), Real(rel_min), Real(rel_max));
 }
 
 /**
@@ -104,7 +104,7 @@ Real wdm6_cloud_effective_radius (const Real qc, const Real nc, const Real rho) 
     // Gamma(5/3)
     const Real gamma_cdm = Real(0.902745292950933611);
     const Real lamc = Real(2.0) * gamma_cdm * std::cbrt(pidnc * nc / rqc);
-    return amrex::Clamp(Real(1.0e6) / lamc, rel_min, rel_max);
+    return amrex::Clamp(Real(1.0e6) / lamc, Real(rel_min), Real(rel_max));
 }
 
 } // namespace WSMRadius

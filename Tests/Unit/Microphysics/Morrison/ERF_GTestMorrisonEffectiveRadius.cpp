@@ -94,7 +94,7 @@ TEST(MorrisonEffectiveRadius, CloudRadiusMatchesGammaForm)
     EXPECT_NEAR(big, cloud_radius_reference(Real(1.0e-2), Real(1.0), p, t), rel_tol() * big);
 }
 
-TEST(MorrisonEffectiveRadius, CallableOnDevice)
+static void run_MorrisonEffectiveRadius_CallableOnDevice ()
 {
     amrex::Gpu::DeviceVector<Real> out(2);
     Real* o = out.data();
@@ -109,3 +109,4 @@ TEST(MorrisonEffectiveRadius, CallableOnDevice)
     EXPECT_NEAR(h[1], MorrisonRadius::cloud_effective_radius(Real(5.0e-4), Real(2.5e8), Real(9.0e4), Real(285.0)),
                 rel_tol() * h[1]);
 }
+TEST(MorrisonEffectiveRadius, CallableOnDevice) { run_MorrisonEffectiveRadius_CallableOnDevice(); }
