@@ -164,12 +164,23 @@ void ERF::advance_microphysics (int lev,
             solverChoice.turbChoice[lev].uses_native_shoc() &&
             native_shoc_driver[lev] &&
             native_shoc_driver[lev]->has_native_diagnostics();
-        if (pass_shoc_ctx) {
+        const bool pass_sfs_diss =
+            (!pass_shoc_ctx) &&
+            (lev < static_cast<int>(SFS_diss_lev.size())) &&
+            (SFS_diss_lev[lev] != nullptr);
+        if (pass_shoc_ctx || pass_sfs_diss) {
             ShocMicrophysicsContext shoc_ctx;
-            shoc_ctx.cldfrac   = &native_shoc_driver[lev]->shoc_cldfrac_diagnostics();
-            shoc_ctx.cond_rate = &native_shoc_driver[lev]->shoc_cond_diagnostics();
-            shoc_ctx.evap_rate = &native_shoc_driver[lev]->shoc_evap_diagnostics();
-            shoc_ctx.w_sec     = &native_shoc_driver[lev]->w_sec_diagnostics();
+            if (pass_shoc_ctx) {
+                shoc_ctx.cldfrac   = &native_shoc_driver[lev]->shoc_cldfrac_diagnostics();
+                shoc_ctx.cond_rate = &native_shoc_driver[lev]->shoc_cond_diagnostics();
+                shoc_ctx.evap_rate = &native_shoc_driver[lev]->shoc_evap_diagnostics();
+                shoc_ctx.w_sec     = &native_shoc_driver[lev]->w_sec_diagnostics();
+                shoc_ctx.eps_diss  = &native_shoc_driver[lev]->diss_tke_diagnostics();
+                shoc_ctx.eps_diss_is_rho_weighted = false;
+            } else {
+                shoc_ctx.eps_diss  = SFS_diss_lev[lev].get();
+                shoc_ctx.eps_diss_is_rho_weighted = true;
+            }
             micro->Set_Shoc_Context(lev, shoc_ctx);
         }
 
@@ -182,7 +193,7 @@ void ERF::advance_microphysics (int lev,
                            static_cast<Real>(time), solverChoice, vars_new, z_phys_nd, phys_bc_type);
         }
 
-        if (pass_shoc_ctx) { micro->Set_Shoc_Context(lev, ShocMicrophysicsContext{}); }
+        if (pass_shoc_ctx || pass_sfs_diss) { micro->Set_Shoc_Context(lev, ShocMicrophysicsContext{}); }
         if (has_inflow) { micro->Set_Sed_Inflow(lev, nullptr); }
 
         // Under TwoWay coupling, hand the sedimentation fluxes to the flux registers, so

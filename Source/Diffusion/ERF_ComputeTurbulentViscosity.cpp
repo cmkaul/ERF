@@ -88,6 +88,7 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
         for (MFIter mfi(eddyViscosity,TilingIfNotGPU()); mfi.isValid(); ++mfi)
         {
             Box bxcc  = mfi.growntilebox(1) & domain;
+            Box tbx   = mfi.tilebox();
             // NOTE: the closures deliberately store no subgrid heat flux.  hfx_z (Hfx3)
             //       is z-nodal, (0,0,1), while the closure's -K dtheta/dz is cell-centered,
             //       and the theta diffusion of every RK stage overwrites all z-faces (the
@@ -95,6 +96,7 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
             //       written here was both misplaced and unused.  The TKE buoyancy source
             //       reads the face fluxes of that diffusion (ERF_TurbKESources.H).
             const Array4<Real>& mu_turb = eddyViscosity.array(mfi);
+            const Array4<Real>& diss    = Diss.array(mfi);
             const Array4<Real const >& cell_data = cons_in.array(mfi);
             const StrainArrays tau = strain_arrays(Tau_lev, mfi);
             const Array4<Real const> tau11 = tau.tau11, tau22 = tau.tau22, tau33 = tau.tau33;
@@ -173,6 +175,15 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
                 } else {
                     mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h;
                     mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_turb_base_v * stability_factor;
+                }
+
+                // Equilibrium Smagorinsky-Lilly SGS dissipation rho * epsilon = mu_t * |S|^2 * f_Ri
+                // on valid cells (matching Deardorff's Diss = rho * epsilon convention).
+                if (tbx.contains(i, j, k)) {
+                    const Real mu_diss = smag2d
+                        ? mu_turb(i, j, k, EddyDiff::Mom_h)
+                        : mu_turb(i, j, k, EddyDiff::Mom_v);
+                    diss(i, j, k) = amrex::max(Real(0.0), mu_diss * (two * SmnSmn) * stability_factor);
                 }
             });
         }

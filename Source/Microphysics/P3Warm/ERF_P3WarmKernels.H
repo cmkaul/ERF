@@ -82,11 +82,35 @@ enum class P3ShocCloudNumberMode : int {
     Prescribed = 1         // Option A: specified in-cloud Nc concentration under SHOC
 };
 
+enum class P3WarmRainScheme : int {
+    KK2000 = 0,            // Khairoutdinov & Kogan (2000) (P3 default)
+    SB2001 = 1             // Seifert & Beheng (2001) Appendix A
+};
+
+enum class P3TurbEnhanceScheme : int {
+    None           = 0,    // Purely gravitational collection
+    SO16_Onishi    = 1,    // Seifert & Onishi (2016) Onishi kernel (p = -1/8)
+    SO16_AyalaWang = 2     // Seifert & Onishi (2016) Ayala-Wang kernel (p = +1/4)
+};
+
+enum class P3SB2001NuMode : int {
+    Fixed      = 0,        // Constant mass-gamma shape nu (SO16 uses nu = 1.0)
+    P3MucTable = 1         // P3 diameter-gamma mu_c -> mass-gamma nu lookup table (dnu)
+};
+
 struct P3WarmOptions
 {
     P3RainShapeClosure      rain_shape               = P3RainShapeClosure::FixedMu0;
     P3RainEvapNumberClosure rain_evap_number         = P3RainEvapNumberClosure::P3V552;
     P3ShocCloudNumberMode   shoc_nc_mode             = P3ShocCloudNumberMode::Prognostic;
+    P3WarmRainScheme        warm_rain_scheme         = P3WarmRainScheme::KK2000;
+    P3TurbEnhanceScheme     turb_enhance             = P3TurbEnhanceScheme::None;
+    P3SB2001NuMode          sb2001_nu_mode           = P3SB2001NuMode::Fixed;
+    amrex::Real             sb2001_nu                = amrex::Real(1.0);     // mass-gamma shape parameter nu
+    amrex::Real             so16_eps_override        = amrex::Real(-1.0);    // [m^2 s^-3] override when >= 0
+    amrex::Real             so16_eps_max             = amrex::Real(1.0);     // [m^2 s^-3] (= 1e4 cm^2 s^-3) safety cap
+    amrex::Real             so16_re_lambda_override  = amrex::Real(-1.0);    // [1] override when > 0
+    bool                    so16_enhance_accretion   = true;                 // apply eta_ac/eta_sc (false = "au only")
     amrex::Real             prescribed_nc_cm3        = amrex::Real(250.0);   // [# cm^-3]
     bool                    prescribe_nc             = false;                // also prescribe Nc without SHOC
     bool                    shoc_use_subgrid_cldfrac = true;
@@ -157,6 +181,7 @@ struct P3ShocCellContext
     amrex::Real shoc_cond             = amrex::Real(0.0); // [kg kg^-1 s^-1]
     amrex::Real shoc_evap             = amrex::Real(0.0); // [kg kg^-1 s^-1]
     amrex::Real w_sec                 = amrex::Real(0.0); // [m^2 s^-2]
+    amrex::Real eps_diss              = amrex::Real(0.0); // [m^2 s^-3] local SGS TKE dissipation rate epsilon
 };
 
 struct P3ThermoState
@@ -1063,6 +1088,210 @@ void compute_condensation_evaporation (const P3WarmState& state,
     }
 }
 
+// P3 diameter-gamma mu_c in [2, 15] -> SB2001 mass-gamma shape nu lookup table (dnu)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real p3_mass_shape_nu_from_mu_c (amrex::Real mu_c) noexcept
+{
+    constexpr amrex::Real dnu[16] = {
+        amrex::Real( 0.000), amrex::Real(-0.557), amrex::Real(-0.430), amrex::Real(-0.307),
+        amrex::Real(-0.186), amrex::Real(-0.067), amrex::Real( 0.050), amrex::Real( 0.167),
+        amrex::Real( 0.282), amrex::Real( 0.397), amrex::Real( 0.512), amrex::Real( 0.626),
+        amrex::Real( 0.739), amrex::Real( 0.853), amrex::Real( 0.966), amrex::Real( 0.966)
+    };
+    const amrex::Real mu_clamped = amrex::max(amrex::Real(1.0), amrex::min(amrex::Real(15.0), mu_c));
+    const int dumi = static_cast<int>(mu_clamped);
+    const int idx0 = amrex::max(0, amrex::min(14, dumi - 1));
+    const amrex::Real frac = mu_clamped - static_cast<amrex::Real>(dumi);
+    return dnu[idx0] + (dnu[idx0 + 1] - dnu[idx0]) * frac;
+}
+
+// Seifert & Onishi (2016, ACP 16, 12127-12141) turbulent collision-coalescence
+// enhancement factors: Eqs. (13)-(16), Table 1, Eqs. (19)-(20), and Sect. 5.1.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void compute_so16_enhancements (amrex::Real r_bar_um,
+                                amrex::Real x_bar_r,
+                                amrex::Real nu_in,
+                                amrex::Real eps_si_in,
+                                const P3WarmOptions& opts,
+                                amrex::Real& eta_au,
+                                amrex::Real& eta_ac,
+                                amrex::Real& eta_sc) noexcept
+{
+    eta_au = amrex::Real(1.0);
+    eta_ac = amrex::Real(1.0);
+    eta_sc = amrex::Real(1.0);
+
+    if (opts.turb_enhance == P3TurbEnhanceScheme::None) {
+        return;
+    }
+
+    const amrex::Real eps_raw = (opts.so16_eps_override >= amrex::Real(0.0))
+        ? opts.so16_eps_override
+        : eps_si_in;
+    const amrex::Real eps_si = amrex::min(opts.so16_eps_max, amrex::max(amrex::Real(0.0), eps_raw));
+    if (eps_si <= amrex::Real(0.0)) {
+        return;
+    }
+
+    // SO16 Table 1 and Eqs. (13), (19), (20) use epsilon in CGS [cm^2 s^-3] = 1e4 * [m^2 s^-3].
+    const amrex::Real eps_cgs = eps_si * amrex::Real(1.0e4);
+    const amrex::Real re_lam = (opts.so16_re_lambda_override > amrex::Real(0.0))
+        ? opts.so16_re_lambda_override
+        : amrex::Real(10000.0) * std::pow(eps_cgs / amrex::Real(100.0), amrex::Real(1.0) / amrex::Real(6.0));
+    const amrex::Real re_safe = amrex::max(amrex::Real(1.0), re_lam);
+
+    // Clamp nu to SO16 Table 1 calibration range [0, 4] (avoids rational-function poles).
+    const amrex::Real nu = amrex::max(amrex::Real(0.0), amrex::min(amrex::Real(4.0), nu_in));
+
+    constexpr amrex::Real x_star = amrex::Real(2.6e-10); // [kg]
+
+    amrex::Real p_exp, a1, a2, a3, b1, b2, b3, c1, c2, c3, beta_cc;
+    if (opts.turb_enhance == P3TurbEnhanceScheme::SO16_AyalaWang) {
+        p_exp   = amrex::Real( 0.25);
+        a1      = amrex::Real( 7.432e-4);
+        a2      = amrex::Real(-6.993e-5);
+        a3      = amrex::Real(-9.497e-2);
+        b1      = amrex::Real(10.73);
+        b2      = amrex::Real(13.56);
+        b3      = amrex::Real( 1.005);
+        c1      = amrex::Real( 6.607);
+        c2      = amrex::Real( 2.547);
+        c3      = amrex::Real( 0.2350);
+        beta_cc = amrex::Real( 3.480e-4);
+    } else {
+        // SO16_Onishi
+        p_exp   = amrex::Real(-0.125);
+        a1      = amrex::Real( 3.985e-3);
+        a2      = amrex::Real( 6.210e-3);
+        a3      = amrex::Real( 1.331);
+        b1      = amrex::Real(13.81);
+        b2      = amrex::Real( 9.980);
+        b3      = amrex::Real( 0.5018);
+        c1      = amrex::Real( 6.325);
+        c2      = amrex::Real(-0.9238);
+        c3      = amrex::Real(-0.1528);
+        beta_cc = amrex::Real( 2.026e-3);
+    }
+
+    const amrex::Real alpha_cc = (a1 + a2 * nu) / (amrex::Real(1.0) + a3 * nu);
+    const amrex::Real r_cc     = (b1 + b2 * nu) / (amrex::Real(1.0) + b3 * nu);
+    const amrex::Real sigma_cc = (c1 + c2 * nu) / (amrex::Real(1.0) + c3 * nu);
+    const amrex::Real z_arg    = (r_bar_um - r_cc) / sigma_cc;
+    const amrex::Real gauss    = std::exp(-z_arg * z_arg);
+
+    eta_au = amrex::max(amrex::Real(1.0),
+                        amrex::Real(1.0) + eps_cgs * std::pow(re_safe, p_exp)
+                                           * (alpha_cc * gauss + beta_cc));
+
+    if (opts.so16_enhance_accretion) {
+        if (opts.turb_enhance == P3TurbEnhanceScheme::SO16_AyalaWang) {
+            // SO16 Eq. (19): c_hat_r = 0.05 cm^(-1/2) s^(3/4)
+            const amrex::Real eta_r = amrex::Real(1.0) + amrex::Real(0.05) * std::pow(eps_cgs, amrex::Real(0.25));
+            eta_ac = eta_r;
+            eta_sc = eta_r;
+        } else {
+            // SO16 Eq. (20): c_check_r = 0.8e-3 cm^(-2) s^3, capped at (x*/x_bar_r)^(2/3) <= 1
+            // so small nascent raindrops (x_bar_r < x*) do not diverge.
+            const amrex::Real size_fac = (x_bar_r > x_star)
+                ? std::pow(x_star / x_bar_r, amrex::Real(2.0) / amrex::Real(3.0))
+                : amrex::Real(1.0);
+            const amrex::Real eta_r = amrex::Real(1.0) + amrex::Real(0.8e-3) * eps_cgs * size_fac;
+            eta_ac = eta_r;
+            eta_sc = eta_r;
+        }
+    }
+}
+
+// Seifert & Beheng (2001, Atmos. Res. 59-60, 265-281, Appendix A Eqs. A.1-A.9)
+// warm-rain autoconversion, cloud self-collection, and accretion, with optional
+// Seifert & Onishi (2016) turbulent enhancement factors.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void compute_autoconversion_accretion_sb2001 (amrex::Real qc,
+                                              amrex::Real nc,
+                                              amrex::Real qr,
+                                              amrex::Real nr,
+                                              amrex::Real rho,
+                                              amrex::Real mu_c,
+                                              amrex::Real eps_si,
+                                              const P3WarmOptions& opts,
+                                              amrex::Real& qcaut,
+                                              amrex::Real& ncautr,
+                                              amrex::Real& ncautc,
+                                              amrex::Real& ncslf,
+                                              amrex::Real& qcacc,
+                                              amrex::Real& ncacc,
+                                              amrex::Real& eta_sc_out,
+                                              amrex::Real cldfrac = amrex::Real(1.0)) noexcept
+{
+    qcaut = ncautr = ncautc = ncslf = amrex::Real(0.0);
+    qcacc = ncacc = amrex::Real(0.0);
+    eta_sc_out = amrex::Real(1.0);
+
+    constexpr amrex::Real x_star = amrex::Real(2.6e-10); // [kg] SB2001 Eq. (4) / SO16 Sect. 3
+    constexpr amrex::Real k_cc0  = amrex::Real(9.44e9);  // [m^3 kg^-2 s^-1] SB2001 Eq. (4)
+    constexpr amrex::Real k_cr   = amrex::Real(5.78);    // [m^3 kg^-1 s^-1] SB2001 Eq. (4)
+
+    const amrex::Real fc = (cldfrac > amrex::Real(0.0)) ? cldfrac : amrex::Real(1.0);
+    const amrex::Real qc_in = qc / fc;
+    const amrex::Real nc_in = nc / fc;
+    const amrex::Real nu = (opts.sb2001_nu_mode == P3SB2001NuMode::P3MucTable)
+        ? p3_mass_shape_nu_from_mu_c(mu_c)
+        : opts.sb2001_nu;
+
+    const amrex::Real x_bar_c = (qc_in >= qsmall && nc_in > amrex::Real(0.0))
+        ? (qc_in / nc_in) : amrex::Real(0.0);
+    const amrex::Real r_bar_um = (x_bar_c > amrex::Real(0.0))
+        ? (std::cbrt(amrex::Real(3.0) * x_bar_c / (amrex::Real(4.0) * pi * rho_w)) * amrex::Real(1.0e6))
+        : amrex::Real(0.0);
+    const amrex::Real x_bar_r = (qr >= qsmall && nr > amrex::Real(0.0))
+        ? (qr / nr) : x_star;
+
+    amrex::Real eta_au = amrex::Real(1.0);
+    amrex::Real eta_ac = amrex::Real(1.0);
+    amrex::Real eta_sc = amrex::Real(1.0);
+    compute_so16_enhancements(r_bar_um, x_bar_r, nu, eps_si, opts, eta_au, eta_ac, eta_sc);
+    eta_sc_out = eta_sc;
+
+    const amrex::Real k_cc = k_cc0 * eta_au;
+    const amrex::Real q_tot = qc_in + qr;
+    const amrex::Real tau = (q_tot > amrex::Real(0.0))
+        ? amrex::max(amrex::Real(0.0), amrex::min(amrex::Real(1.0) - amrex::Real(1.0e-6), qr / q_tot))
+        : amrex::Real(0.0);
+
+    // Autoconversion: SB2001 Eqs. (A.1), (A.5), (A.7), (28)
+    if (qc_in >= amrex::Real(1.0e-8) && nc_in > amrex::Real(0.0)) {
+        const amrex::Real tau_p = std::pow(tau, amrex::Real(0.68));
+        const amrex::Real omt   = amrex::Real(1.0) - tau_p;
+        const amrex::Real phi_au = amrex::Real(600.0) * tau_p * omt * omt * omt;
+        const amrex::Real one_minus_tau = amrex::Real(1.0) - tau;
+        const amrex::Real shape_fac = (nu + amrex::Real(2.0)) * (nu + amrex::Real(4.0))
+                                    / ((nu + amrex::Real(1.0)) * (nu + amrex::Real(1.0)));
+
+        qcaut  = fc * (k_cc / (amrex::Real(20.0) * x_star)) * shape_fac
+               * rho * qc_in * qc_in * x_bar_c * x_bar_c
+               * (amrex::Real(1.0) + phi_au / (one_minus_tau * one_minus_tau));
+        ncautc = (amrex::Real(2.0) / x_star) * qcaut;
+        ncautr = (amrex::Real(1.0) / x_star) * qcaut;
+    }
+
+    // Cloud droplet self-collection: SB2001 Eq. (A.9), clamped <= 0 so self-collection
+    // never becomes a spurious droplet source when Phi_au/(1-tau)^2 is large.
+    if (qc >= qsmall && nc > amrex::Real(0.0)) {
+        const amrex::Real total_cc_loss = fc * k_cc * ((nu + amrex::Real(2.0)) / (nu + amrex::Real(1.0)))
+                                        * rho * qc_in * qc_in;
+        ncslf = amrex::min(amrex::Real(0.0), -total_cc_loss + ncautc);
+    }
+
+    // Accretion: SB2001 Eqs. (A.2), (A.6), (29) + SO16 Eq. (17)
+    if (qc >= qsmall && qr >= qsmall && nc > amrex::Real(0.0)) {
+        const amrex::Real ratio_ac = tau / (tau + amrex::Real(5.0e-4));
+        const amrex::Real r2 = ratio_ac * ratio_ac;
+        const amrex::Real phi_ac = r2 * r2;
+        qcacc = k_cr * rho * qc * qr * phi_ac * eta_ac;
+        ncacc = qcacc * nc / qc;
+    }
+}
+
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 void compute_autoconversion_accretion (amrex::Real qc,
                                        amrex::Real nc,
@@ -1101,7 +1330,8 @@ void compute_autoconversion_accretion (amrex::Real qc,
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 amrex::Real compute_rain_self_collection_breakup (amrex::Real qr,
                                                   amrex::Real nr,
-                                                  amrex::Real rho) noexcept
+                                                  amrex::Real rho,
+                                                  amrex::Real eta_sc = amrex::Real(1.0)) noexcept
 {
     if (qr < qsmall) {
         return amrex::Real(0.0);
@@ -1112,7 +1342,7 @@ amrex::Real compute_rain_self_collection_breakup (amrex::Real qr,
     const amrex::Real modifier = (size < threshold)
         ? amrex::Real(1.0)
         : (amrex::Real(2.0) - std::exp(amrex::Real(2300.0) * (size - threshold)));
-    return modifier * amrex::Real(5.78) * nr_work * qr * rho;
+    return modifier * amrex::Real(5.78) * eta_sc * nr_work * qr * rho;
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
@@ -1182,12 +1412,20 @@ P3WarmRates compute_warm_raw_rates (const P3WarmState& state,
         }
     }
 
-    compute_autoconversion_accretion(
-        state.qc, state.nc, state.qr, thermo_eval.rho,
-        r.qcaut, r.ncautr, r.ncautc, r.qcacc, r.ncacc, fc);
+    amrex::Real eta_sc = amrex::Real(1.0);
+    if (opts.warm_rain_scheme == P3WarmRainScheme::SB2001) {
+        compute_autoconversion_accretion_sb2001(
+            state.qc, state.nc, state.qr, state.nr, thermo_eval.rho,
+            cloud_psd.mu, shoc_ctx.eps_diss, opts,
+            r.qcaut, r.ncautr, r.ncautc, r.ncslf, r.qcacc, r.ncacc, eta_sc, fc);
+    } else {
+        compute_autoconversion_accretion(
+            state.qc, state.nc, state.qr, thermo_eval.rho,
+            r.qcaut, r.ncautr, r.ncautc, r.qcacc, r.ncacc, fc);
+        r.ncslf = amrex::Real(0.0);
+    }
 
-    r.nrslf = compute_rain_self_collection_breakup(state.qr, state.nr, thermo_eval.rho);
-    r.ncslf = amrex::Real(0.0);
+    r.nrslf = compute_rain_self_collection_breakup(state.qr, state.nr, thermo_eval.rho, eta_sc);
     return r;
 }
 
@@ -1374,9 +1612,20 @@ void apply_constraints (const P3WarmState& state,
 
     if (constrained.ncevp > amrex::Real(0.0)) {
         const amrex::Real nc_avail = state.nc / dt + constrained.ncnuc;
-        const amrex::Real nc_other_sinks = constrained.ncautc + constrained.ncacc;
+        const amrex::Real nc_other_sinks = constrained.ncautc + constrained.ncacc
+                                         + amrex::max(amrex::Real(0.0), -constrained.ncslf);
         const amrex::Real nc_evap_cap = amrex::max(amrex::Real(0.0), nc_avail - nc_other_sinks);
         constrained.ncevp = amrex::min(constrained.ncevp, nc_evap_cap);
+    }
+
+    // Cloud-number availability for SB2001 droplet self-collection (ncslf <= 0)
+    if (constrained.ncslf < amrex::Real(0.0)) {
+        const amrex::Real nc_avail = state.nc / dt + constrained.ncnuc;
+        const amrex::Real nc_mass_sinks = constrained.ncautc + constrained.ncacc + constrained.ncevp;
+        const amrex::Real ncslf_cap = amrex::max(amrex::Real(0.0), nc_avail - nc_mass_sinks);
+        if (-constrained.ncslf > ncslf_cap) {
+            constrained.ncslf = -ncslf_cap;
+        }
     }
 
     diag.qcon_satadj              = qcon_satadj;

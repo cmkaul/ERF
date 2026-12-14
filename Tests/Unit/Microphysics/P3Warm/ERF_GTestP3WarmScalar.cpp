@@ -404,4 +404,146 @@ TEST(P3WarmScalar, NonShocPrescribedNcInitiatesCloudAndRuntimeAerosolControlsAct
     EXPECT_GT(smax_sm, smax_lg);
 }
 
+TEST(P3WarmScalar, SB2001ExactAppendixAAndSO16TurbulentEnhancement)
+{
+    const P3RainTableView tbl = make_host_rain_table_view(false);
+    const Real rho = Real(1.1);
+    const Real qc  = Real(1.0e-3);     // L_c = 1.1e-3 kg m^-3
+    const Real nc  = Real(1.0e8);      // x_bar_c = 1.0e-11 kg (r_bar ~ 13.365 um)
+    const Real qr  = Real(2.0e-4);     // tau = 0.2 / 1.2 = 1/6
+    const Real nr  = qr / Real(2.6e-10); // x_bar_r == x* exactly
+    const Real x_star = Real(2.6e-10);
+    const Real k_cc0  = Real(9.44e9);
+    const Real k_cr   = Real(5.78);
+
+    // 1) Pure SB2001 (turb_enhance = None, fixed nu = 1.0) exact analytical check of Eqs. (A.1)-(A.9)
+    P3WarmOptions opts_sb;
+    opts_sb.warm_rain_scheme = P3WarmRainScheme::SB2001;
+    opts_sb.turb_enhance     = P3TurbEnhanceScheme::None;
+    opts_sb.sb2001_nu_mode   = P3SB2001NuMode::Fixed;
+    opts_sb.sb2001_nu        = Real(1.0);
+
+    Real qcaut = 0, ncautr = 0, ncautc = 0, ncslf = 0, qcacc = 0, ncacc = 0, eta_sc = 0;
+    compute_autoconversion_accretion_sb2001(
+        qc, nc, qr, nr, rho, Real(5.0), Real(0.1), opts_sb,
+        qcaut, ncautr, ncautc, ncslf, qcacc, ncacc, eta_sc, Real(1.0));
+
+    const Real tau = qr / (qc + qr);
+    const Real phi_au = Real(600.0) * std::pow(tau, Real(0.68)) * std::pow(Real(1.0) - std::pow(tau, Real(0.68)), Real(3.0));
+    const Real phi_ac = std::pow(tau / (tau + Real(5.0e-4)), Real(4.0));
+    const Real x_bar_c = qc / nc;
+    const Real nu = Real(1.0);
+    const Real exp_qcaut = (k_cc0 / (Real(20.0) * x_star))
+                         * ((nu + Real(2.0)) * (nu + Real(4.0)) / ((nu + Real(1.0)) * (nu + Real(1.0))))
+                         * rho * qc * qc * x_bar_c * x_bar_c
+                         * (Real(1.0) + phi_au / ((Real(1.0) - tau) * (Real(1.0) - tau)));
+    const Real exp_ncautc = (Real(2.0) / x_star) * exp_qcaut;
+    const Real exp_ncautr = Real(0.5) * exp_ncautc;
+    const Real exp_ncslf  = amrex::min(Real(0.0), -k_cc0 * ((nu + Real(2.0)) / (nu + Real(1.0))) * rho * qc * qc + exp_ncautc);
+    const Real exp_qcacc  = k_cr * rho * qc * qr * phi_ac;
+
+    EXPECT_NEAR(qcaut,  exp_qcaut,  Real(1.0e-12) * exp_qcaut);
+    EXPECT_NEAR(ncautc, exp_ncautc, Real(1.0e-12) * exp_ncautc);
+    EXPECT_NEAR(ncautr, exp_ncautr, Real(1.0e-12) * exp_ncautr);
+    EXPECT_NEAR(ncslf,  exp_ncslf,  Real(1.0e-12) * std::abs(exp_ncslf) + Real(1.0e-12));
+    EXPECT_LE(ncslf, Real(0.0));
+    EXPECT_NEAR(qcacc,  exp_qcacc,  Real(1.0e-12) * exp_qcacc);
+    EXPECT_NEAR(ncacc,  exp_qcacc * nc / qc, Real(1.0e-12) * (exp_qcacc * nc / qc));
+    EXPECT_DOUBLE_EQ(eta_sc, Real(1.0));
+
+    // 2) SO16 Table 1 & Eqs. (19)-(20) exact checks at eps = 1000 cm^2 s^-3 (= 0.1 m^2 s^-3)
+    const Real eps_si = Real(0.1); // 1000 cm^2 s^-3
+    Real eta_au_on = 0, eta_ac_on = 0, eta_sc_on = 0;
+    Real eta_au_aw = 0, eta_ac_aw = 0, eta_sc_aw = 0;
+
+    P3WarmOptions opts_on = opts_sb;
+    opts_on.turb_enhance = P3TurbEnhanceScheme::SO16_Onishi;
+    opts_on.so16_re_lambda_override = Real(20000.0);
+    compute_so16_enhancements(Real(14.0), x_star, Real(1.0), eps_si, opts_on, eta_au_on, eta_ac_on, eta_sc_on);
+    EXPECT_GT(eta_au_on, Real(1.0));
+    EXPECT_NEAR(eta_ac_on, Real(1.80), Real(1.0e-12)); // SO16 p. 12131: +80% at eps=1000 cm^2/s^3
+    EXPECT_DOUBLE_EQ(eta_sc_on, eta_ac_on);
+
+    // Onishi large-raindrop suppression: x_bar_r = 8 * x* -> (x*/x_bar_r)^(2/3) = 0.25 -> 1 + 0.2 = 1.20
+    Real eta_au_lg = 0, eta_ac_lg = 0, eta_sc_lg = 0;
+    compute_so16_enhancements(Real(14.0), Real(8.0) * x_star, Real(1.0), eps_si, opts_on, eta_au_lg, eta_ac_lg, eta_sc_lg);
+    EXPECT_NEAR(eta_ac_lg, Real(1.20), Real(1.0e-12));
+
+    // Onishi nascent small raindrop cap: x_bar_r = 0.1 * x* must clamp size_fac <= 1 -> 1.80
+    Real eta_au_sm = 0, eta_ac_sm = 0, eta_sc_sm = 0;
+    compute_so16_enhancements(Real(14.0), Real(0.1) * x_star, Real(1.0), eps_si, opts_on, eta_au_sm, eta_ac_sm, eta_sc_sm);
+    EXPECT_NEAR(eta_ac_sm, Real(1.80), Real(1.0e-12));
+
+    P3WarmOptions opts_aw = opts_sb;
+    opts_aw.turb_enhance = P3TurbEnhanceScheme::SO16_AyalaWang;
+    opts_aw.so16_re_lambda_override = Real(20000.0);
+    compute_so16_enhancements(Real(14.0), x_star, Real(1.0), eps_si, opts_aw, eta_au_aw, eta_ac_aw, eta_sc_aw);
+    EXPECT_GT(eta_au_aw, eta_au_on); // SO16 Fig. 2: Ayala-Wang > Onishi at Re_lambda = 20,000
+    EXPECT_NEAR(eta_ac_aw, Real(1.0) + Real(0.05) * std::pow(Real(1000.0), Real(0.25)), Real(1.0e-12)); // ~1.281 (+28%)
+    EXPECT_DOUBLE_EQ(eta_sc_aw, eta_ac_aw);
+
+    // Opposite Re_lambda monotonicity: Ayala-Wang increases (p = +1/4), Onishi decreases (p = -1/8)
+    Real eta_au_on_lo = 0, eta_au_aw_lo = 0, d1 = 0, d2 = 0;
+    opts_on.so16_re_lambda_override = Real(1000.0);
+    opts_aw.so16_re_lambda_override = Real(1000.0);
+    compute_so16_enhancements(Real(14.0), x_star, Real(1.0), eps_si, opts_on, eta_au_on_lo, d1, d2);
+    compute_so16_enhancements(Real(14.0), x_star, Real(1.0), eps_si, opts_aw, eta_au_aw_lo, d1, d2);
+    EXPECT_GT(eta_au_on_lo, eta_au_on);
+    EXPECT_LT(eta_au_aw_lo, eta_au_aw);
+
+    // Zero dissipation collapses SO16 identically to SB2001 (eta == 1)
+    Real eta_au_0 = 0, eta_ac_0 = 0, eta_sc_0 = 0;
+    compute_so16_enhancements(Real(14.0), x_star, Real(1.0), Real(0.0), opts_on, eta_au_0, eta_ac_0, eta_sc_0);
+    EXPECT_DOUBLE_EQ(eta_au_0, Real(1.0));
+    EXPECT_DOUBLE_EQ(eta_ac_0, Real(1.0));
+    EXPECT_DOUBLE_EQ(eta_sc_0, Real(1.0));
+
+    // "au only" mode leaves accretion/self-collection unenhanced
+    P3WarmOptions opts_au_only = opts_on;
+    opts_au_only.so16_enhance_accretion = false;
+    compute_so16_enhancements(Real(14.0), x_star, Real(1.0), eps_si, opts_au_only, eta_au_0, eta_ac_0, eta_sc_0);
+    EXPECT_GT(eta_au_0, Real(1.0));
+    EXPECT_DOUBLE_EQ(eta_ac_0, Real(1.0));
+    EXPECT_DOUBLE_EQ(eta_sc_0, Real(1.0));
+
+    // 3) Full cell-step water & number conservation for SB2001 + SO16 (both fixed nu and p3_dnu)
+    P3WarmState st;
+    st.p = Real(90000.0);
+    st.theta = Real(295.0);
+    const P3ThermoState th0 = compute_thermodynamics(st);
+    st.qv = th0.qvs;
+    st.qc = qc;
+    st.nc = nc;
+    st.qr = qr;
+    st.nr = nr;
+
+    P3HostForcing host;
+    host.qv_old = st.qv;
+    host.theta_old = st.theta;
+
+    P3ShocCellContext ctx_turb;
+    ctx_turb.eps_diss = Real(0.05); // 500 cm^2 s^-3
+
+    opts_on.so16_re_lambda_override = Real(-1.0); // use SO16 Sect. 5.1 Re_lambda(eps) scaling
+    const P3CellStepResult r_sb   = warm_rain_cell_step(st, Real(2.0), host, tbl, opts_sb, ctx_turb);
+    const P3CellStepResult r_so16 = warm_rain_cell_step(st, Real(2.0), host, tbl, opts_on, ctx_turb);
+
+    EXPECT_GT(r_so16.constrained_rates.qcaut, r_sb.constrained_rates.qcaut);
+    EXPECT_GT(r_so16.constrained_rates.qcacc, r_sb.constrained_rates.qcacc);
+    EXPECT_GT(r_so16.constrained_rates.nrslf, r_sb.constrained_rates.nrslf);
+    EXPECT_NEAR(r_so16.state.qv + r_so16.state.qc + r_so16.state.qr,
+                st.qv + st.qc + st.qr, kAbsTol);
+    EXPECT_GE(r_so16.state.nc, Real(0.0));
+    EXPECT_GE(r_so16.state.nr, Real(0.0));
+
+    // P3 dnu mode must also run cleanly and match dnu(mu_c=6) = 0.050
+    EXPECT_NEAR(p3_mass_shape_nu_from_mu_c(Real(7.0)), Real(0.050), Real(1.0e-12));
+    P3WarmOptions opts_dnu = opts_on;
+    opts_dnu.sb2001_nu_mode = P3SB2001NuMode::P3MucTable;
+    const P3CellStepResult r_dnu = warm_rain_cell_step(st, Real(2.0), host, tbl, opts_dnu, ctx_turb);
+    EXPECT_GT(r_dnu.constrained_rates.qcaut, Real(0.0));
+    EXPECT_NEAR(r_dnu.state.qv + r_dnu.state.qc + r_dnu.state.qr,
+                st.qv + st.qc + st.qr, kAbsTol);
+}
+
 } // namespace

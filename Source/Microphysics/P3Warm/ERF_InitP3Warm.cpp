@@ -64,6 +64,52 @@ read_p3_warm_options (erf_p3_warm::P3WarmOptions& opts)
         }
     }
 
+    std::string warm_rain_str;
+    if (pp.query("warm_rain_scheme", warm_rain_str)) {
+        const std::string key = to_lower_copy(warm_rain_str);
+        if (key == "kk2000" || key == "kk") {
+            opts.warm_rain_scheme = erf_p3_warm::P3WarmRainScheme::KK2000;
+        } else if (key == "sb2001" || key == "sb") {
+            opts.warm_rain_scheme = erf_p3_warm::P3WarmRainScheme::SB2001;
+        } else {
+            amrex::Abort("erf.p3_warm.warm_rain_scheme must be 'kk2000' or 'sb2001', got: "
+                         + warm_rain_str);
+        }
+    }
+
+    std::string turb_enh_str;
+    if (pp.query("turb_enhance", turb_enh_str)) {
+        const std::string key = to_lower_copy(turb_enh_str);
+        if (key == "none" || key == "off") {
+            opts.turb_enhance = erf_p3_warm::P3TurbEnhanceScheme::None;
+        } else if (key == "onishi" || key == "so16_onishi") {
+            opts.turb_enhance = erf_p3_warm::P3TurbEnhanceScheme::SO16_Onishi;
+        } else if (key == "ayala_wang" || key == "ayala-wang" || key == "so16_ayala_wang" || key == "aw") {
+            opts.turb_enhance = erf_p3_warm::P3TurbEnhanceScheme::SO16_AyalaWang;
+        } else {
+            amrex::Abort("erf.p3_warm.turb_enhance must be 'none', 'onishi' ('so16_onishi'), "
+                         "or 'ayala_wang' ('so16_ayala_wang'), got: " + turb_enh_str);
+        }
+    }
+
+    std::string nu_mode_str;
+    if (pp.query("sb2001_nu_mode", nu_mode_str)) {
+        const std::string key = to_lower_copy(nu_mode_str);
+        if (key == "fixed") {
+            opts.sb2001_nu_mode = erf_p3_warm::P3SB2001NuMode::Fixed;
+        } else if (key == "p3_dnu" || key == "dnu" || key == "mu_c") {
+            opts.sb2001_nu_mode = erf_p3_warm::P3SB2001NuMode::P3MucTable;
+        } else {
+            amrex::Abort("erf.p3_warm.sb2001_nu_mode must be 'fixed' or 'p3_dnu', got: "
+                         + nu_mode_str);
+        }
+    }
+
+    pp.query("sb2001_nu",                opts.sb2001_nu);
+    pp.query("so16_eps_override",        opts.so16_eps_override);
+    pp.query("so16_eps_max",             opts.so16_eps_max);
+    pp.query("so16_re_lambda_override",  opts.so16_re_lambda_override);
+    pp.query("so16_enhance_accretion",   opts.so16_enhance_accretion);
     pp.query("prescribed_nc_cm3",        opts.prescribed_nc_cm3);
     pp.query("prescribe_nc",             opts.prescribe_nc);
     pp.query("shoc_use_subgrid_cldfrac", opts.shoc_use_subgrid_cldfrac);
@@ -91,6 +137,16 @@ read_p3_warm_options (erf_p3_warm::P3WarmOptions& opts)
 void
 validate_p3_warm_options (const erf_p3_warm::P3WarmOptions& opts)
 {
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        opts.turb_enhance == erf_p3_warm::P3TurbEnhanceScheme::None ||
+        opts.warm_rain_scheme == erf_p3_warm::P3WarmRainScheme::SB2001,
+        "erf.p3_warm.turb_enhance (SO16) requires erf.p3_warm.warm_rain_scheme = sb2001");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        opts.sb2001_nu > Real(-1.0),
+        "erf.p3_warm.sb2001_nu must be > -1.0");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        opts.so16_eps_max > Real(0.0),
+        "erf.p3_warm.so16_eps_max must be positive");
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
         opts.prescribed_nc_cm3 > Real(0.0),
         "erf.p3_warm.prescribed_nc_cm3 must be positive");

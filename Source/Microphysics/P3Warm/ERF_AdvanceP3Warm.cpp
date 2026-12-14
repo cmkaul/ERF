@@ -263,10 +263,12 @@ P3Warm::Advance (const Real& dt_advance,
     FabPtr shoc_cond_col    = shoc_saved.cond_rate ? m_columns.gather_one(*shoc_saved.cond_rate) : FabPtr{};
     FabPtr shoc_evap_col    = shoc_saved.evap_rate ? m_columns.gather_one(*shoc_saved.evap_rate) : FabPtr{};
     FabPtr shoc_wsec_col    = shoc_saved.w_sec     ? m_columns.gather_one(*shoc_saved.w_sec)     : FabPtr{};
+    FabPtr shoc_eps_col     = shoc_saved.eps_diss  ? m_columns.gather_one(*shoc_saved.eps_diss)  : FabPtr{};
     m_shoc_ctx.cldfrac   = shoc_cldfrac_col.get();
     m_shoc_ctx.cond_rate = shoc_cond_col.get();
     m_shoc_ctx.evap_rate = shoc_evap_col.get();
     m_shoc_ctx.w_sec     = shoc_wsec_col.get();
+    m_shoc_ctx.eps_diss  = shoc_eps_col.get();
 
     AdvanceColumns(dt_advance, solverChoice);
 
@@ -294,6 +296,8 @@ P3Warm::AdvanceColumns (const Real& dt_advance,
                               && (m_shoc_ctx.cond_rate != nullptr)
                               && (m_shoc_ctx.w_sec != nullptr);
     const bool has_shoc_evap = (m_shoc_ctx.evap_rate != nullptr);
+    const bool has_eps_diss  = (m_shoc_ctx.eps_diss != nullptr);
+    const bool eps_is_rho_w  = m_shoc_ctx.eps_diss_is_rho_weighted;
     const bool use_anelastic_ref_p = m_use_anelastic_reference_pressure;
     const Real rdOcp = m_rdOcp;
     const erf_p3_warm::P3WarmOptions opts = m_opts;
@@ -339,6 +343,7 @@ P3Warm::AdvanceColumns (const Real& dt_advance,
         const auto cond_arr    = has_shoc_fields ? m_shoc_ctx.cond_rate->const_array(mfi) : Array4<const Real>{};
         const auto evap_arr    = has_shoc_evap   ? m_shoc_ctx.evap_rate->const_array(mfi) : Array4<const Real>{};
         const auto wsec_arr    = has_shoc_fields ? m_shoc_ctx.w_sec->const_array(mfi)     : Array4<const Real>{};
+        const auto eps_arr     = has_eps_diss    ? m_shoc_ctx.eps_diss->const_array(mfi)  : Array4<const Real>{};
 
         FArrayBox dz_fab(bx, 1, The_Async_Arena());
         FArrayBox fc_fab(bx, 1, The_Async_Arena());
@@ -371,6 +376,12 @@ P3Warm::AdvanceColumns (const Real& dt_advance,
                 shoc_cell.shoc_cond = cond_arr(i,j,k);
                 shoc_cell.shoc_evap = has_shoc_evap ? evap_arr(i,j,k) : Real(0.0);
                 shoc_cell.w_sec     = wsec_arr(i,j,k);
+            }
+            if (has_eps_diss) {
+                const Real eps_raw = eps_arr(i,j,k);
+                shoc_cell.eps_diss = amrex::max(
+                    Real(0.0),
+                    eps_is_rho_w ? (eps_raw / amrex::max(rho_arr(i,j,k), Real(1.0e-12))) : eps_raw);
             }
             fc_arr(i,j,k) = erf_p3_warm::effective_cloud_fraction(shoc_cell, opts);
 
