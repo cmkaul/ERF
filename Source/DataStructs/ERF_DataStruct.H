@@ -2121,6 +2121,19 @@ struct SolverChoice {
             amrex::Error("erf.smag2d_slope_limiter and erf.smag2d_kh_cap apply only to "
                          "erf.les_type = Smagorinsky2D, which no level uses");
         }
+        bool smag_buoy_requested = false;
+        bool smag3d_somewhere    = false;
+        for (int lev = 0; lev <= max_level; lev++) {
+            smag_buoy_requested = smag_buoy_requested || turbChoice[lev].smag_buoyancy_options_requested;
+            smag3d_somewhere    = smag3d_somewhere    ||
+                                  (turbChoice[lev].les_type == LESType::Smagorinsky && !turbChoice[lev].smag2d);
+        }
+        if (smag_buoy_requested && !smag3d_somewhere) {
+            amrex::Error("erf.smag_buoyancy_form, erf.smag_moist_n2_type, erf.smag_ri_shear_type, "
+                         "erf.smag_diss_type, erf.smag_convective_enhancement, and "
+                         "erf.smag_consistent_scalar_diffusivities apply only to 3D "
+                         "erf.les_type = Smagorinsky, which no level uses");
+        }
         for (int lev = 0; lev <= max_level; lev++) {
             const bool fitted = (terrain_type == TerrainType::StaticFittedMesh ||
                                  terrain_type == TerrainType::MovingFittedMesh);

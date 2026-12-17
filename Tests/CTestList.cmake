@@ -8154,6 +8154,18 @@ add_test_abort(Smag2D_Abort_CapWithout2D ${_smag2d_dir} Smag2D_Ridge.i
 add_test_abort(Smag2D_Abort_CapNegative ${_smag2d_dir} Smag2D_Ridge.i
                "erf.smag2d_kh_cap must be >= 0"
                "erf.smag2d_kh_cap=-1")
+add_test_abort(SmagBuoy_Abort_InvalidForm ${_smag2d_dir} Smag2D_Ridge.i
+               "Unknown enum: invalid_form"
+               "erf.les_type=Smagorinsky erf.Cs=0.17 erf.pbl_type=None erf.smag_buoyancy_form=invalid_form")
+add_test_abort(SmagBuoy_Abort_NonPositiveRiCrit ${_smag2d_dir} Smag2D_Ridge.i
+               "erf.Ri_crit must be finite and > 0"
+               "erf.les_type=Smagorinsky erf.Cs=0.17 erf.pbl_type=None erf.Ri_crit=-0.1")
+add_test_abort(SmagBuoy_Abort_NonPositivePrt ${_smag2d_dir} Smag2D_Ridge.i
+               "erf.Pr_t must be finite and > 0"
+               "erf.les_type=Smagorinsky erf.Cs=0.17 erf.pbl_type=None erf.Pr_t=0.0")
+add_test_abort(SmagBuoy_Abort_WithoutSmag3D ${_smag2d_dir} Smag2D_Ridge.i
+               "apply only to 3D erf.les_type = Smagorinsky"
+               "erf.les_type=Deardorff erf.pbl_type=None erf.smag_moist_n2_type=durran_klemp_moist")
 add_test_abort(Smag2D_Abort_SlopeWithoutTerrain ${_smag2d_dir} Smag2D_Ridge.i
                "erf.smag2d_slope_limiter requires erf.terrain_type"
                "erf.terrain_type=None erf.grid_stretching_ratio=0 prob.custom_terrain_type=None erf.smag2d_slope_limiter=true")
