@@ -573,7 +573,7 @@ ComputeN2DurranKlempFromState (amrex::Real T_K,
                                amrex::Real const_grav)
 {
     const amrex::Real T_safe = amrex::max(amrex::Real(150.0), T_K);
-    const amrex::Real p_hPa  = amrex::Real(0.01) * amrex::max(one, p_Pa);
+    const amrex::Real p_hPa  = amrex::Real(0.01) * amrex::max(amrex::Real(1.0), p_Pa);
     amrex::Real qvs = zero;
     erf_qsatw(T_safe, p_hPa, qvs);
 
@@ -765,11 +765,11 @@ EvaluateSmagStability (amrex::Real s_mag,
             if (n2 <= zero) {
                 if (conv_enh) {
                     if (full_3d_shear) {
-                        rate_m = std::sqrt(amrex::max(zero, s2_3d - n2 / ri_c_eff));
+                        rate_m = std::sqrt(amrex::max(amrex::Real(0.0), s2_3d - n2 / ri_c_eff));
                     } else if (s_mag > zero) {
-                        rate_m = s_mag * std::sqrt(amrex::max(zero, one - ri / ri_c_eff));
+                        rate_m = s_mag * std::sqrt(amrex::max(amrex::Real(0.0), one - ri / ri_c_eff));
                     } else {
-                        rate_m = std::sqrt(amrex::max(zero, -n2 / ri_c_eff));
+                        rate_m = std::sqrt(amrex::max(amrex::Real(0.0), -n2 / ri_c_eff));
                     }
                     phi_m = (s_mag > amrex::Real(1.0e-18)) ? (rate_m / s_mag) : one;
                 } else {
@@ -781,7 +781,7 @@ EvaluateSmagStability (amrex::Real s_mag,
                     phi_m  = zero;
                     rate_m = zero;
                 } else if (full_3d_shear && s2_3d >= amrex::Real(1.0e-10)) {
-                    rate_m = std::sqrt(amrex::max(zero, s2_3d - n2 / ri_c_eff));
+                    rate_m = std::sqrt(amrex::max(amrex::Real(0.0), s2_3d - n2 / ri_c_eff));
                     phi_m  = (s_mag > amrex::Real(1.0e-18)) ? (rate_m / s_mag) : zero;
                 } else {
                     phi_m  = StabilityFunction(ri, ri_c_eff);
@@ -795,14 +795,14 @@ EvaluateSmagStability (amrex::Real s_mag,
             if (n2 < zero) {
                 if (conv_enh) {
                     if (full_3d_shear) {
-                        rate_m = std::sqrt(amrex::max(zero, s2_3d - amrex::Real(16.0) * n2));
-                        rate_h = inv_pr_t0 * std::sqrt(amrex::max(zero, s2_3d - amrex::Real(40.0) * n2));
+                        rate_m = std::sqrt(amrex::max(amrex::Real(0.0), s2_3d - amrex::Real(16.0) * n2));
+                        rate_h = inv_pr_t0 * std::sqrt(amrex::max(amrex::Real(0.0), s2_3d - amrex::Real(40.0) * n2));
                     } else if (s_mag > zero) {
-                        rate_m = s_mag * std::sqrt(amrex::max(zero, one - amrex::Real(16.0) * ri));
-                        rate_h = (s_mag * inv_pr_t0) * std::sqrt(amrex::max(zero, one - amrex::Real(40.0) * ri));
+                        rate_m = s_mag * std::sqrt(amrex::max(amrex::Real(0.0), one - amrex::Real(16.0) * ri));
+                        rate_h = (s_mag * inv_pr_t0) * std::sqrt(amrex::max(amrex::Real(0.0), one - amrex::Real(40.0) * ri));
                     } else {
-                        rate_m = std::sqrt(amrex::max(zero, -amrex::Real(16.0) * n2));
-                        rate_h = inv_pr_t0 * std::sqrt(amrex::max(zero, -amrex::Real(40.0) * n2));
+                        rate_m = std::sqrt(amrex::max(amrex::Real(0.0), -amrex::Real(16.0) * n2));
+                        rate_h = inv_pr_t0 * std::sqrt(amrex::max(amrex::Real(0.0), -amrex::Real(40.0) * n2));
                     }
                     phi_m = (s_mag > amrex::Real(1.0e-18)) ? (rate_m / s_mag) : one;
                     phi_h = (s_mag > amrex::Real(1.0e-18)) ? (rate_h / s_mag)
@@ -818,11 +818,11 @@ EvaluateSmagStability (amrex::Real s_mag,
                     phi_m = zero;
                     phi_h = zero;
                 } else {
-                    const amrex::Real c_h     = amrex::max(zero, (one - pr_t0) / ri_crit);
+                    const amrex::Real c_h     = amrex::max(amrex::Real(0.0), (one - pr_t0) / ri_crit);
                     const amrex::Real omr     = one - ri / ri_crit;
                     const amrex::Real base_sq = omr * omr;
                     phi_m = base_sq;
-                    phi_h = inv_pr_t0 * base_sq * amrex::max(zero, one - c_h * ri);
+                    phi_h = inv_pr_t0 * base_sq * amrex::max(amrex::Real(0.0), one - c_h * ri);
                 }
                 rate_m = s_mag * phi_m;
                 rate_h = s_mag * phi_h;
@@ -844,7 +844,7 @@ EvaluateSmagStability (amrex::Real s_mag,
     out.nu_h_h = isotropic ? (cs_dh2 * rate_h) : (nu_base_h_aniso * inv_pr_t0);
 
     out.eps_cascade = cs_dv2 * (rate_m * rate_m * rate_m);
-    out.eps_budget  = amrex::max(zero, out.nu_m_v * s2_3d - out.nu_h_v * n2);
+    out.eps_budget  = amrex::max(amrex::Real(0.0), out.nu_m_v * s2_3d - out.nu_h_v * n2);
     out.eps_mean    = (diss_type == SmagDissType::cascade) ? out.eps_cascade : out.eps_budget;
     return out;
 }

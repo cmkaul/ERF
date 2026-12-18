@@ -204,7 +204,7 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
                     if (valid_bx.contains(IntVect(i, j, k))) {
                         const Real rate_m      = strain_rate_magnitude * stability_factor;
                         const Real eps_cascade = CsDeltaSqr_v * (rate_m * rate_m * rate_m);
-                        const Real eps_budget  = amrex::max(zero, nu_m_v * s2_3d - (nu_m_v / l_Pr_t) * N2);
+                        const Real eps_budget  = amrex::max(amrex::Real(0.0), nu_m_v * s2_3d - (nu_m_v / l_Pr_t) * N2);
                         const Real eps_mean    = (l_diss_type == SmagDissType::cascade) ? eps_cascade : eps_budget;
                         diss(i, j, k) = rho * eps_mean;
                     }
@@ -596,7 +596,7 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
                         if (valid_bx.contains(IntVect(i, j, k))) {
                             const Real rate_m      = strain_rate_magnitude * stability_factor;
                             const Real eps_cascade = CsDeltaSqr_v * (rate_m * rate_m * rate_m);
-                            const Real eps_budget  = amrex::max(zero, nu_m_v * s2_3d - (nu_m_v / l_Pr_t) * N2);
+                            const Real eps_budget  = amrex::max(amrex::Real(0.0), nu_m_v * s2_3d - (nu_m_v / l_Pr_t) * N2);
                             const Real eps_mean    = (l_diss_type == SmagDissType::cascade) ? eps_cascade : eps_budget;
                             diss(i, j, k) = rho * eps_mean;
                         }
