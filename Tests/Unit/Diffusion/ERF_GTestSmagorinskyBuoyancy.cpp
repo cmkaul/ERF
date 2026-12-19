@@ -85,6 +85,7 @@ struct SmagParityFixture
 // => R_d * rho * T * (1 + (R_v/R_d) * qv) = p_0 * (p / p_0)^(1/Gamma)? Wait:
 // In ERF_EOS.H: getPgivenRTh(rhotheta, qv) = p_0 * (R_d * rhotheta * (1 + R_v/R_d * qv) / p_0)^Gamma,
 // and getTgivenRandRTh(rho, rhotheta, qv) = p / (rho * R_d * (1 + R_v/R_d * qv))? Let's invert exact ERF EOS!
+AMREX_GPU_HOST_DEVICE
 void set_conserved_cell_for_T_p_qv_qc (const amrex::Array4<Real>& arr,
                                        int i, int j, int k,
                                        Real T_K, Real p_Pa,
@@ -325,7 +326,7 @@ TEST(SmagorinskyBuoyancy, ZeroShearConvectiveFreeFallFinitePositive)
     expect_close(bdm.nu_m_v / bdm.nu_h_v, pr_t * std::sqrt(Real(0.4)), "bdm94_free_conv_prt");
 }
 
-TEST(SmagorinskyBuoyancy, EndToEndMultiFabRICOCoreAndBDM94PostLoopGuard)
+void run_end_to_end_multifab_rico_and_bdm94_test ()
 {
     const int nx = 4, ny = 4, nz = 6;
     const Real dx = Real(40.0), dz = Real(40.0);
@@ -436,6 +437,7 @@ TEST(SmagorinskyBuoyancy, EndToEndMultiFabRICOCoreAndBDM94PostLoopGuard)
 
     ComputeTurbulentViscosityLES(tau, cons, K_lilly, D_lilly, geom, false, mapfac, z_nd,
                                  tc_lilly, CONST_GRAV, no_sl, mi, &xvel, &yvel);
+    amrex::Gpu::streamSynchronize();
 
     // Inspect interior cell (1, 1, 2): legacy shuts off completely, Lilly+Durran-Klemp is active!
     for (amrex::MFIter mfi(K_leg); mfi.isValid(); ++mfi) {
@@ -502,6 +504,7 @@ TEST(SmagorinskyBuoyancy, EndToEndMultiFabRICOCoreAndBDM94PostLoopGuard)
     K_bdm_inc.setVal(zero);
     ComputeTurbulentViscosityLES(tau, cons_sbl, K_bdm_inc, D_bdm, geom, false, mapfac, z_nd,
                                  tc_bdm_incons, CONST_GRAV, no_sl, mi_dry, &xvel, &yvel);
+    amrex::Gpu::streamSynchronize();
 
     for (amrex::MFIter mfi(K_bdm); mfi.isValid(); ++mfi) {
         const auto kb = K_bdm.const_array(mfi);
@@ -526,4 +529,9 @@ TEST(SmagorinskyBuoyancy, EndToEndMultiFabRICOCoreAndBDM94PostLoopGuard)
         expect_close(ki(1, 1, 2, EddyDiff::Theta_v), th_v,  "bdm94_incons_theta_v_preserved");
         expect_close(ki(1, 1, 2, EddyDiff::Q_v),     mom_v, "bdm94_incons_qv_uses_sct");
     }
+}
+
+TEST(SmagorinskyBuoyancy, EndToEndMultiFabRICOCoreAndBDM94PostLoopGuard)
+{
+    run_end_to_end_multifab_rico_and_bdm94_test();
 }

@@ -74,7 +74,7 @@ void GetCloudMoistureVars (int i, int j, int k,
 /**
  * Compute virtual potential temperature with moisture loading effects
  */
-AMREX_GPU_DEVICE
+AMREX_GPU_HOST_DEVICE
 AMREX_FORCE_INLINE
 amrex::Real ComputeVirtualPotentialTemperature (const amrex::Real& theta,
                                                 const amrex::Real& qv,
@@ -107,7 +107,7 @@ amrex::Real GetThetav (const int& i, const int& j, const int& k,
  * theta_l = theta - (theta / T) (L_v q_c + L_s q_i) / c_p
  * from the cloud liquid q_c and cloud ice q_i (WRF's thlix in YSU)
  */
-AMREX_GPU_DEVICE
+AMREX_GPU_HOST_DEVICE
 AMREX_FORCE_INLINE
 amrex::Real ComputeLiquidWaterPotentialTemperature (const amrex::Real& theta,
                                                     const amrex::Real& T,
