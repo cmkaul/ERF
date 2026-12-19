@@ -2677,8 +2677,28 @@ List of Parameters
 | **erf.use_Ri_correction**              | apply the Richardson-number correction to the            | Boolean            | true             |
 |                                        | Smagorinsky coefficient (per-level)                      |                    |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.Ri_crit**                        | critical Richardson number used by that correction       | Real               | 0.25             |
+| **erf.Ri_crit**                        | critical Richardson number used by that correction       | Real > 0           | 0.25             |
 |                                        | (per-level)                                              |                    |                  |
++----------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.smag_buoyancy_form**             | stability and turbulent Prandtl formulation for 3-D      | erf_mason_hybrid,  | erf_mason_hybrid |
+|                                        | Smagorinsky (per-level): constant-Pr_t Ri_crit cutoff,   | lilly_1962,        |                  |
+|                                        | Lilly (1962) Ri_c = Pr_t, or Brown-Derbyshire-Mason      | bdm94_sharp,       |                  |
+|                                        | (1994) variable-Pr_t(Ri) sharp or long-tail forms        | bdm94_long_tail    |                  |
++----------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.smag_moist_n2_type**             | moist Brunt-Vaisala N^2 formulation in saturated cells   | legacy_thetal,     | legacy_thetal    |
+|                                        | (qc > 1e-8 kg/kg) for 3-D Smagorinsky (per-level)        | durran_klemp_moist |                  |
++----------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.smag_ri_shear_type**             | strain-rate invariant denominator in Smagorinsky Ri      | vertical_only,     | vertical_only    |
+|                                        | (per-level): horizontal-wind vertical shear or 3-D |S|^2 | full_3d            |                  |
++----------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.smag_diss_type**                 | subgrid TKE dissipation diagnostic ("diss") for          | cascade,           | cascade          |
+|                                        | Smagorinsky (per-level): inertial cascade or TKE budget  | tke_budget         |                  |
++----------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.smag_convective_enhancement**    | allow convective buoyancy enhancement (phi_m > 1) when   | Boolean            | false (hybrid),  |
+|                                        | N^2 < 0 in 3-D Smagorinsky (per-level)                   |                    | true (lilly/bdm) |
++----------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.smag_consistent_scalar_**        | set moisture and scalar eddy diffusivities equal to the  | Boolean            | true             |
+| **diffusivities**                      | stability-dependent heat diffusivity under BDM94 forms   |                    |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.Cmu0**                           | k-equation RANS closure constant (per-level); with       | Real > 0           | 0.5562           |
 |                                        | erf.Rt_min it must satisfy erf.Rt_min > -erf.Cmu0/0.108  |                    |                  |

@@ -61,6 +61,13 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
     bool use_thetal_grad = (turbChoice.strat_type == StratType::thetal);
 
     bool isotropic = turbChoice.mix_isotropic;
+    const bool smag_sets_kh =
+        (turbChoice.les_type == LESType::Smagorinsky) &&
+        !turbChoice.smag2d &&
+        (turbChoice.smag_buoyancy_form == SmagBuoyancyForm::bdm94_sharp ||
+         turbChoice.smag_buoyancy_form == SmagBuoyancyForm::bdm94_long_tail);
+    const bool smag_consistent_scalars =
+        smag_sets_kh && turbChoice.smag_consistent_scalar_diffusivities;
 
     // SMAGORINSKY: Fill Kturb for momentum in horizontal and vertical
     //***********************************************************************************
@@ -77,18 +84,32 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
         bool l_smag2d_limit = l_smag2d_slope || (l_smag2d_cap > zero);
 
         // Define variables required inside device lambdas (scalars only)
-        Real l_abs_g = const_grav;
-        Real l_Ri_crit = turbChoice.Ri_crit;
-        bool l_use_Ri_corr = turbChoice.use_Ri_correction;
-        bool l_has_xvel = (xvel != nullptr);
-        bool l_has_yvel = (yvel != nullptr);
+        Real l_abs_g        = const_grav;
+        Real l_Pr_t         = turbChoice.Pr_t;
+        Real l_Ri_crit      = turbChoice.Ri_crit;
+        bool l_use_Ri_corr  = turbChoice.use_Ri_correction;
+        bool l_has_xvel     = (xvel != nullptr);
+        bool l_has_yvel     = (yvel != nullptr);
+        SmagBuoyancyForm l_buoy_form = turbChoice.smag_buoyancy_form;
+        SmagMoistN2Type  l_n2_type   = turbChoice.smag_moist_n2_type;
+        SmagRiShearType  l_shear_type= turbChoice.smag_ri_shear_type;
+        SmagDissType     l_diss_type = turbChoice.smag_diss_type;
+        bool l_conv_enh     = turbChoice.smag_convective_enhancement;
+        bool l_smag_sets_kh = smag_sets_kh;
+        const bool l_legacy_default =
+            smag2d ||
+            (l_buoy_form == SmagBuoyancyForm::erf_mason_hybrid &&
+             l_n2_type   == SmagMoistN2Type::legacy_thetal &&
+             l_shear_type== SmagRiShearType::vertical_only &&
+             !l_conv_enh);
 
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
         for (MFIter mfi(eddyViscosity,TilingIfNotGPU()); mfi.isValid(); ++mfi)
         {
-            Box bxcc  = mfi.growntilebox(1) & domain;
+            Box bxcc     = mfi.growntilebox(1) & domain;
+            Box valid_bx = mfi.tilebox();
             // NOTE: the closures deliberately store no subgrid heat flux.  hfx_z (Hfx3)
             //       is z-nodal, (0,0,1), while the closure's -K dtheta/dz is cell-centered,
             //       and the theta diffusion of every RK stage overwrites all z-faces (the
@@ -96,13 +117,14 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
             //       written here was both misplaced and unused.  The TKE buoyancy source
             //       reads the face fluxes of that diffusion (ERF_TurbKESources.H).
             const Array4<Real>& mu_turb = eddyViscosity.array(mfi);
+            const Array4<Real>& diss    = Diss.array(mfi);
             const Array4<Real const >& cell_data = cons_in.array(mfi);
             const StrainArrays tau = strain_arrays(Tau_lev, mfi);
             const Array4<Real const> tau11 = tau.tau11, tau22 = tau.tau22, tau33 = tau.tau33;
             const Array4<Real const> tau12 = tau.tau12, tau13 = tau.tau13, tau23 = tau.tau23;
             Array4<Real const> mf_mx = mapfac[MapFacType::m_x]->const_array(mfi);
             Array4<Real const> mf_my = mapfac[MapFacType::m_y]->const_array(mfi);
-            Array4<Real const> z_nd_arr = z_phys_nd->const_array(mfi);
+            Array4<Real const> z_nd_arr = (z_phys_nd) ? z_phys_nd->const_array(mfi) : Array4<Real const>{};
 
             Array4<Real const> u_arr = (l_has_xvel) ? xvel->const_array(mfi) : Array4<Real const>{};
             Array4<Real const> v_arr = (l_has_yvel) ? yvel->const_array(mfi) : Array4<Real const>{};
@@ -118,7 +140,8 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
                 } else {
                     SmnSmn = ComputeSmnSmn(i,j,k,tau11,tau22,tau33,tau12,tau13,tau23);
                 }
-                Real strain_rate_magnitude = std::sqrt(two * SmnSmn);
+                Real s2_3d = two * SmnSmn;
+                Real strain_rate_magnitude = std::sqrt(s2_3d);
 
                 // =====================================================================
                 // 2. GRID SCALE CALCULATION (filter width Δ)
@@ -159,21 +182,61 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
                                                             DeltaH, alpha, l_smag2d_cap, l_smag2d_slope);
                 }
 
-                Real stability_factor = one;
+                if (l_legacy_default) {
+                    Real stability_factor = one;
+                    Real N2 = zero;
+                    if (l_use_Ri_corr && l_has_xvel && l_has_yvel) {
+                        N2 = ComputeN2(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices);
+                        Real S2_vert = ComputeVerticalShear2(i, j, k, dzInv, u_arr, v_arr);
+                        Real Ri = ComputeRichardson(N2, S2_vert);
+                        stability_factor = StabilityFunction(Ri, l_Ri_crit);
+                    }
 
-                if (l_use_Ri_corr && l_has_xvel && l_has_yvel) {
-                    Real N2 = ComputeN2(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices);
-                    Real S2_vert = ComputeVerticalShear2(i, j, k, dzInv, u_arr, v_arr);
-                    Real Ri = ComputeRichardson(N2, S2_vert);
-                    stability_factor = StabilityFunction(Ri, l_Ri_crit);
-                }
+                    const Real nu_m_v = nu_turb_base_v * stability_factor;
+                    if (isotropic) {
+                        mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h * stability_factor;
+                        mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_m_v;
+                    } else {
+                        mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h;
+                        mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_m_v;
+                    }
 
-                if (isotropic) {
-                    mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h * stability_factor;
-                    mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_turb_base_v * stability_factor;
+                    if (valid_bx.contains(IntVect(i, j, k))) {
+                        const Real rate_m      = strain_rate_magnitude * stability_factor;
+                        const Real eps_cascade = CsDeltaSqr_v * (rate_m * rate_m * rate_m);
+                        const Real eps_budget  = amrex::max(amrex::Real(0.0), nu_m_v * s2_3d - (nu_m_v / l_Pr_t) * N2);
+                        const Real eps_mean    = (l_diss_type == SmagDissType::cascade) ? eps_cascade : eps_budget;
+                        diss(i, j, k) = rho * eps_mean;
+                    }
                 } else {
-                    mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h;
-                    mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_turb_base_v * stability_factor;
+                    const bool full_3d_shear = (l_shear_type == SmagRiShearType::full_3d);
+                    const bool can_eval_ri   = l_use_Ri_corr && (full_3d_shear || (l_has_xvel && l_has_yvel));
+                    Real N2 = zero;
+                    Real s2_denom = s2_3d;
+                    if (can_eval_ri) {
+                        N2 = (l_n2_type == SmagMoistN2Type::durran_klemp_moist)
+                           ? ComputeN2DurranKlemp(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices)
+                           : ComputeN2(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices);
+                        if (!full_3d_shear) {
+                            s2_denom = ComputeVerticalShear2(i, j, k, dzInv, u_arr, v_arr);
+                        }
+                    }
+
+                    const SmagStabilityResult sr = EvaluateSmagStability(
+                        strain_rate_magnitude, s2_3d, s2_denom, N2,
+                        CsDeltaSqr_v, CsDeltaSqr_h, nu_turb_base_h,
+                        l_Pr_t, l_Ri_crit, isotropic, can_eval_ri,
+                        full_3d_shear, l_buoy_form, l_conv_enh, l_diss_type);
+
+                    mu_turb(i, j, k, EddyDiff::Mom_h) = rho * sr.nu_m_h;
+                    mu_turb(i, j, k, EddyDiff::Mom_v) = rho * sr.nu_m_v;
+                    if (l_smag_sets_kh) {
+                        mu_turb(i, j, k, EddyDiff::Theta_h) = rho * sr.nu_h_h;
+                        mu_turb(i, j, k, EddyDiff::Theta_v) = rho * sr.nu_h_v;
+                    }
+                    if (valid_bx.contains(IntVect(i, j, k))) {
+                        diss(i, j, k) = rho * sr.eps_mean;
+                    }
                 }
             });
         }
@@ -215,7 +278,7 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
             Array4<Real const> mf_mx = mapfac[MapFacType::m_x]->const_array(mfi);
             Array4<Real const> mf_my = mapfac[MapFacType::m_y]->const_array(mfi);
 
-            Array4<Real const> z_nd_arr = z_phys_nd->const_array(mfi);
+            Array4<Real const> z_nd_arr = (z_phys_nd) ? z_phys_nd->const_array(mfi) : Array4<Real const>{};
 
             ParallelFor(bxcc, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
             {
@@ -348,8 +411,18 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
                     int indx   = n;
                     int indx_v = indx + offset;
 
-                    // NOTE: Theta_h, Theta_v have already been set for Deardorff
-                    if (!(indx_v == EddyDiff::Theta_v && use_KE)) {
+                    if (smag_sets_kh) {
+                        if (indx_v != EddyDiff::Theta_v) {
+                            if (smag_consistent_scalars) {
+                                mu_turb(i,j,k,indx)   = mu_turb(i,j,k,EddyDiff::Theta_h);
+                                mu_turb(i,j,k,indx_v) = mu_turb(i,j,k,EddyDiff::Theta_v);
+                            } else {
+                                mu_turb(i,j,k,indx)   = mu_turb(i,j,k,EddyDiff::Mom_h) * fac_ptr[indx-1];
+                                mu_turb(i,j,k,indx_v) = mu_turb(i,j,k,EddyDiff::Mom_v) * fac_ptr[indx-1];
+                            }
+                        }
+                    } else if (!(indx_v == EddyDiff::Theta_v && use_KE)) {
+                        // NOTE: Theta_h, Theta_v have already been set for Deardorff
                         mu_turb(i,j,k,indx)   = mu_turb(i,j,k,EddyDiff::Mom_h) * fac_ptr[indx-1];
                         mu_turb(i,j,k,indx_v) = mu_turb(i,j,k,EddyDiff::Mom_v) * fac_ptr[indx-1];
                     }
@@ -363,6 +436,7 @@ void ComputeTurbulentViscosityLES (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
 void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev,
                                    const MultiFab& cons_in, MultiFab& eddyViscosity,
                                    MultiFab& Hfx1, MultiFab& Hfx2, MultiFab& Hfx3,
+                                   MultiFab& Diss,
                                   const Geometry& geom,
                                   Vector<std::unique_ptr<MultiFab>>& mapfac,
                                   const TurbChoice& turbChoice, const Real const_grav,
@@ -387,6 +461,13 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
     Real inv_sigma_k = one / turbChoice.sigma_k;
 
     bool isotropic = turbChoice.mix_isotropic;
+    const bool smag_sets_kh =
+        (turbChoice.les_type == LESType::Smagorinsky) &&
+        !turbChoice.smag2d &&
+        (turbChoice.smag_buoyancy_form == SmagBuoyancyForm::bdm94_sharp ||
+         turbChoice.smag_buoyancy_form == SmagBuoyancyForm::bdm94_long_tail);
+    const bool smag_consistent_scalars =
+        smag_sets_kh && turbChoice.smag_consistent_scalar_diffusivities;
 
     AMREX_ASSERT(turbChoice.les_type == LESType::Smagorinsky);
 
@@ -397,19 +478,34 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
         Real Cs = turbChoice.Cs;
 
         // Define variables required inside device lambdas (scalars only)
-        Real l_abs_g = const_grav;
-        Real l_Ri_crit = turbChoice.Ri_crit;
-        bool l_use_Ri_corr = turbChoice.use_Ri_correction;
-        bool l_has_xvel = (xvel != nullptr);
-        bool l_has_yvel = (yvel != nullptr);
+        Real l_abs_g        = const_grav;
+        Real l_Pr_t         = turbChoice.Pr_t;
+        Real l_Ri_crit      = turbChoice.Ri_crit;
+        bool l_use_Ri_corr  = turbChoice.use_Ri_correction;
+        bool l_has_xvel     = (xvel != nullptr);
+        bool l_has_yvel     = (yvel != nullptr);
+        SmagBuoyancyForm l_buoy_form  = turbChoice.smag_buoyancy_form;
+        SmagMoistN2Type  l_n2_type    = turbChoice.smag_moist_n2_type;
+        SmagRiShearType  l_shear_type = turbChoice.smag_ri_shear_type;
+        SmagDissType     l_diss_type  = turbChoice.smag_diss_type;
+        bool l_conv_enh     = turbChoice.smag_convective_enhancement;
+        bool l_smag_sets_kh = smag_sets_kh;
+        const bool l_legacy_default =
+            turbChoice.smag2d ||
+            (l_buoy_form == SmagBuoyancyForm::erf_mason_hybrid &&
+             l_n2_type   == SmagMoistN2Type::legacy_thetal &&
+             l_shear_type== SmagRiShearType::vertical_only &&
+             !l_conv_enh);
 
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
         for (MFIter mfi(eddyViscosity,TilingIfNotGPU()); mfi.isValid(); ++mfi)
         {
-            Box bxcc  = mfi.growntilebox(1) & domain;
+            Box bxcc     = mfi.growntilebox(1) & domain;
+            Box valid_bx = mfi.tilebox();
             const Array4<Real>& mu_turb = eddyViscosity.array(mfi);
+            const Array4<Real>& diss    = Diss.array(mfi);
             const Array4<Real>& hfx_x   = Hfx1.array(mfi);
             const Array4<Real>& hfx_y   = Hfx2.array(mfi);
             const Array4<Real>& hfx_z   = Hfx3.array(mfi);
@@ -442,7 +538,8 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
                     } else if (c_cflag(i,j,k).isSingleValued()) {
                         SmnSmn = ComputeSmnSmn_EB(i,j,k,tau11,tau22,tau33,tau12,tau13,tau23,c_cflag,u_cflag,v_cflag,w_cflag);
                     }
-                    Real strain_rate_magnitude = std::sqrt(two * SmnSmn);
+                    Real s2_3d = two * SmnSmn;
+                    Real strain_rate_magnitude = std::sqrt(s2_3d);
 
                     // =====================================================================
                     // 2. GRID SCALE CALCULATION (filter width Δ)
@@ -465,41 +562,85 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
                     Real nu_turb_base_h = CsDeltaSqr_h * strain_rate_magnitude;
                     Real nu_turb_base_v = CsDeltaSqr_v * strain_rate_magnitude;
 
-                    Real stability_factor = one;
-
-                    if (l_use_Ri_corr && l_has_xvel && l_has_yvel) {
+                    if (l_legacy_default) {
+                        Real stability_factor = one;
                         Real N2 = zero;
-                        Real S2_vert = zero;
-                        // Covered and multi-valued cells fall through both branches below
-                        // with no shear computed, so start from "not valid" and let the
-                        // branch that does the work say otherwise.
-                        bool shear_is_valid = false;
-                        if (c_cflag(i,j,k).isRegular()) {
-                            N2 = ComputeN2(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices);
-                            S2_vert = ComputeVerticalShear2(i, j, k, dzInv, u_arr, v_arr);
-                            shear_is_valid = true;
-                        } else if (c_cflag(i,j,k).isSingleValued()) {
-                            N2 = ComputeN2_EB(i, j, k, c_cflag, dzInv, l_abs_g, cell_data, moisture_indices);
-                            S2_vert = ComputeVerticalShear2_EB(i, j, k, c_cflag, u_vfrac, v_vfrac, dzInv, u_arr, v_arr, shear_is_valid);
+                        if (l_use_Ri_corr && l_has_xvel && l_has_yvel) {
+                            Real S2_vert = zero;
+                            bool shear_is_valid = false;
+                            if (c_cflag(i,j,k).isRegular()) {
+                                N2 = ComputeN2(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices);
+                                S2_vert = ComputeVerticalShear2(i, j, k, dzInv, u_arr, v_arr);
+                                shear_is_valid = true;
+                            } else if (c_cflag(i,j,k).isSingleValued()) {
+                                N2 = ComputeN2_EB(i, j, k, c_cflag, dzInv, l_abs_g, cell_data, moisture_indices);
+                                S2_vert = ComputeVerticalShear2_EB(i, j, k, c_cflag, u_vfrac, v_vfrac, dzInv, u_arr, v_arr, shear_is_valid);
+                            }
+                            if (shear_is_valid) {
+                                Real Ri = ComputeRichardson(N2, S2_vert);
+                                stability_factor = StabilityFunction(Ri, l_Ri_crit);
+                            } else {
+                                N2 = zero;
+                            }
                         }
-                        // When the EB geometry leaves no usable shear stencil we keep
-                        // stability_factor = 1, i.e. no stratification damping: without a
-                        // trustworthy gradient we would rather leave the Smagorinsky
-                        // viscosity alone than suppress it on the strength of a Ri we do
-                        // not believe. This is a deliberate choice -- damping to 0 instead
-                        // would be just as defensible -- so change it knowingly.
-                        if (shear_is_valid) {
-                            Real Ri = ComputeRichardson(N2, S2_vert);
-                            stability_factor = StabilityFunction(Ri, l_Ri_crit);
-                        }
-                    }
 
-                    if (isotropic) {
-                        mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h * stability_factor;
-                        mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_turb_base_v * stability_factor;
+                        const Real nu_m_v = nu_turb_base_v * stability_factor;
+                        if (isotropic) {
+                            mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h * stability_factor;
+                            mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_m_v;
+                        } else {
+                            mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h;
+                            mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_m_v;
+                        }
+
+                        if (valid_bx.contains(IntVect(i, j, k))) {
+                            const Real rate_m      = strain_rate_magnitude * stability_factor;
+                            const Real eps_cascade = CsDeltaSqr_v * (rate_m * rate_m * rate_m);
+                            const Real eps_budget  = amrex::max(amrex::Real(0.0), nu_m_v * s2_3d - (nu_m_v / l_Pr_t) * N2);
+                            const Real eps_mean    = (l_diss_type == SmagDissType::cascade) ? eps_cascade : eps_budget;
+                            diss(i, j, k) = rho * eps_mean;
+                        }
                     } else {
-                        mu_turb(i, j, k, EddyDiff::Mom_h) = rho * nu_turb_base_h;
-                        mu_turb(i, j, k, EddyDiff::Mom_v) = rho * nu_turb_base_v * stability_factor;
+                        const bool full_3d_shear = (l_shear_type == SmagRiShearType::full_3d);
+                        bool shear_is_valid = false;
+                        Real N2 = zero;
+                        Real s2_denom = s2_3d;
+                        if (l_use_Ri_corr && (full_3d_shear || (l_has_xvel && l_has_yvel))) {
+                            if (c_cflag(i,j,k).isRegular()) {
+                                N2 = (l_n2_type == SmagMoistN2Type::durran_klemp_moist)
+                                   ? ComputeN2DurranKlemp(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices)
+                                   : ComputeN2(i, j, k, dzInv, l_abs_g, cell_data, moisture_indices);
+                                if (!full_3d_shear) {
+                                    s2_denom = ComputeVerticalShear2(i, j, k, dzInv, u_arr, v_arr);
+                                }
+                                shear_is_valid = true;
+                            } else if (c_cflag(i,j,k).isSingleValued()) {
+                                N2 = (l_n2_type == SmagMoistN2Type::durran_klemp_moist)
+                                   ? ComputeN2DurranKlemp_EB(i, j, k, c_cflag, dzInv, l_abs_g, cell_data, moisture_indices)
+                                   : ComputeN2_EB(i, j, k, c_cflag, dzInv, l_abs_g, cell_data, moisture_indices);
+                                if (full_3d_shear) {
+                                    shear_is_valid = !(c_cflag(i,j,k+1).isCovered() && c_cflag(i,j,k-1).isCovered());
+                                } else {
+                                    s2_denom = ComputeVerticalShear2_EB(i, j, k, c_cflag, u_vfrac, v_vfrac, dzInv, u_arr, v_arr, shear_is_valid);
+                                }
+                            }
+                        }
+
+                        const SmagStabilityResult sr = EvaluateSmagStability(
+                            strain_rate_magnitude, s2_3d, s2_denom, shear_is_valid ? N2 : zero,
+                            CsDeltaSqr_v, CsDeltaSqr_h, nu_turb_base_h,
+                            l_Pr_t, l_Ri_crit, isotropic, shear_is_valid,
+                            full_3d_shear, l_buoy_form, l_conv_enh, l_diss_type);
+
+                        mu_turb(i, j, k, EddyDiff::Mom_h) = rho * sr.nu_m_h;
+                        mu_turb(i, j, k, EddyDiff::Mom_v) = rho * sr.nu_m_v;
+                        if (l_smag_sets_kh) {
+                            mu_turb(i, j, k, EddyDiff::Theta_h) = rho * sr.nu_h_h;
+                            mu_turb(i, j, k, EddyDiff::Theta_v) = rho * sr.nu_h_v;
+                        }
+                        if (valid_bx.contains(IntVect(i, j, k))) {
+                            diss(i, j, k) = rho * sr.eps_mean;
+                        }
                     }
 
                     Real dtheta_dz = zero;
@@ -528,13 +669,19 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
                     // heat-flux output to the EB face fluxes belongs with that diffusion.
                     hfx_x(i,j,k) = zero;
                     hfx_y(i,j,k) = zero;
-                    hfx_z(i,j,k) = -inv_Pr_t * mu_turb(i,j,k,EddyDiff::Mom_v) * dtheta_dz;
+                    const Real alpha_h_v = l_smag_sets_kh
+                        ? mu_turb(i,j,k,EddyDiff::Theta_v)
+                        : (inv_Pr_t * mu_turb(i,j,k,EddyDiff::Mom_v));
+                    hfx_z(i,j,k) = -alpha_h_v * dtheta_dz;
 
                 } else {
 
                     hfx_x(i,j,k) = zero;
                     hfx_y(i,j,k) = zero;
                     hfx_z(i,j,k) = zero;
+                    if (valid_bx.contains(IntVect(i, j, k))) {
+                        diss(i,j,k) = zero;
+                    }
                 }// End of if not covered
             });
         }
@@ -591,8 +738,18 @@ void ComputeTurbulentViscosityLES_EB (Vector<std::unique_ptr<MultiFab>>& Tau_lev
                     int indx   = n;
                     int indx_v = indx + offset;
 
-                    // NOTE: Theta_h, Theta_v have already been set for Deardorff
-                    if (!(indx_v == EddyDiff::Theta_v && use_KE)) {
+                    if (smag_sets_kh) {
+                        if (indx_v != EddyDiff::Theta_v) {
+                            if (smag_consistent_scalars) {
+                                mu_turb(i,j,k,indx)   = mu_turb(i,j,k,EddyDiff::Theta_h);
+                                mu_turb(i,j,k,indx_v) = mu_turb(i,j,k,EddyDiff::Theta_v);
+                            } else {
+                                mu_turb(i,j,k,indx)   = mu_turb(i,j,k,EddyDiff::Mom_h) * fac_ptr[indx-1];
+                                mu_turb(i,j,k,indx_v) = mu_turb(i,j,k,EddyDiff::Mom_v) * fac_ptr[indx-1];
+                            }
+                        }
+                    } else if (!(indx_v == EddyDiff::Theta_v && use_KE)) {
+                        // NOTE: Theta_h, Theta_v have already been set for Deardorff
                         mu_turb(i,j,k,indx)   = mu_turb(i,j,k,EddyDiff::Mom_h) * fac_ptr[indx-1];
                         mu_turb(i,j,k,indx_v) = mu_turb(i,j,k,EddyDiff::Mom_v) * fac_ptr[indx-1];
                     }
@@ -1037,6 +1194,7 @@ void ComputeTurbulentViscosity (double dt,
             ComputeTurbulentViscosityLES_EB(Tau_lev,
                                         cons_in, eddyViscosity,
                                         Hfx1, Hfx2, Hfx3,
+                                        Diss,
                                         geom,
                                         mapfac, turbChoice, const_grav,
                                         solverChoice,

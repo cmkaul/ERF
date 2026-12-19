@@ -105,6 +105,7 @@ ComputeTurbulentViscosityLES_EB (amrex::Vector<std::unique_ptr<amrex::MultiFab>>
                               amrex::MultiFab& Hfx1,
                               amrex::MultiFab& Hfx2,
                               amrex::MultiFab& Hfx3,
+                              amrex::MultiFab& Diss,
                               const amrex::Geometry& geom,
                               amrex::Vector<std::unique_ptr<amrex::MultiFab>>& mapfac,
                               const TurbChoice& turbChoice,
