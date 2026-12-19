@@ -79,6 +79,56 @@ struct RuntimeState
     std::uint32_t warned_fine_mask = 0u;
 };
 
+struct ScalarNegativityRisk
+{
+    bool qt_init_risk       = false;
+    bool qt_forcing_risk    = false;
+    bool theta_init_risk    = false;
+    bool theta_forcing_risk = false;
+    amrex::Real t_eddy_est  = amrex::Real(1.0);
+};
+
+inline ScalarNegativityRisk
+diagnose_scalar_negativity_risks (const Config& cfg,
+                                  amrex::Real Lx,
+                                  bool custom_scalar_forcing) noexcept
+{
+    ScalarNegativityRisk risk;
+    const amrex::Real L_pos = (Lx > amrex::Real(0.0)) ? Lx : amrex::Real(1.0);
+    if (cfg.eps_target > amrex::Real(0.0)) {
+        risk.t_eddy_est = std::cbrt((L_pos * L_pos) / cfg.eps_target);
+    } else if (std::abs(cfg.V_0) > amrex::Real(1.0e-12)) {
+        risk.t_eddy_est = L_pos / std::abs(cfg.V_0);
+    }
+
+    // Peak magnitude of unit-variance scalar_modes_ab is ~2.70; warn before
+    // initial perturbations or one-turnover scalar forcing can drive q_v <= 0 or theta <= 0.
+    if (cfg.has_moisture) {
+        if (std::abs(cfg.qt_pert_amp) > amrex::Real(0.0) &&
+            (cfg.qv_mean <= amrex::Real(0.0) ||
+             amrex::Real(2.7) * std::abs(cfg.qt_pert_amp) >= amrex::Real(0.75) * cfg.qv_mean)) {
+            risk.qt_init_risk = true;
+        }
+        if (cfg.is_forced_hit && custom_scalar_forcing &&
+            std::abs(cfg.source_std_qt) > amrex::Real(0.0) &&
+            (cfg.qv_mean <= amrex::Real(0.0) ||
+             std::abs(cfg.source_std_qt) * risk.t_eddy_est > amrex::Real(0.15) * cfg.qv_mean)) {
+            risk.qt_forcing_risk = true;
+        }
+    }
+
+    if (cfg.theta_0 > amrex::Real(0.0)) {
+        if (amrex::Real(2.7) * std::abs(cfg.theta_pert_amp) >= amrex::Real(0.5) * cfg.theta_0) {
+            risk.theta_init_risk = true;
+        }
+        if (cfg.is_forced_hit && custom_scalar_forcing &&
+            std::abs(cfg.source_std_theta) * risk.t_eddy_est > amrex::Real(0.15) * cfg.theta_0) {
+            risk.theta_forcing_risk = true;
+        }
+    }
+    return risk;
+}
+
 inline Config
 parse_config ()
 {
@@ -191,6 +241,50 @@ parse_config ()
                 amrex::Warning("[hit_anelastic] amr.max_level > 0 with constant-power momentum forcing: "
                                "box-wide forcing gain alpha(t) is computed on level 0 and reused/interpolated "
                                "on refined levels > 0 for coarse/fine forcing continuity.");
+            }
+        }
+    }
+
+    {
+        bool custom_scalar_forcing_chk = false;
+        pp_erf.query("add_custom_scalar_forcing", custom_scalar_forcing_chk);
+        amrex::ParmParse pp_geom("geometry");
+        amrex::Real Lx_est = amrex::Real(1.0);
+        amrex::Vector<amrex::Real> prob_ext, prob_lo_v, prob_hi_v;
+        if (pp_geom.queryarr("prob_extent", prob_ext) && !prob_ext.empty()) {
+            Lx_est = prob_ext[0];
+        } else if (pp_geom.queryarr("prob_hi", prob_hi_v) && !prob_hi_v.empty()) {
+            amrex::Real lo0 = amrex::Real(0.0);
+            if (pp_geom.queryarr("prob_lo", prob_lo_v) && !prob_lo_v.empty()) {
+                lo0 = prob_lo_v[0];
+            }
+            Lx_est = prob_hi_v[0] - lo0;
+        }
+
+        const ScalarNegativityRisk risk =
+            diagnose_scalar_negativity_risks(cfg, Lx_est, custom_scalar_forcing_chk);
+        if (amrex::ParallelDescriptor::IOProcessor()) {
+            if (risk.qt_init_risk) {
+                amrex::Warning("[hit_anelastic] prob.qt_pert_amp (" + std::to_string(cfg.qt_pert_amp) +
+                               ") is large relative to prob.qv_mean (" + std::to_string(cfg.qv_mean) +
+                               ") and may drive initial water vapor q_v <= 0.");
+            }
+            if (risk.qt_forcing_risk) {
+                amrex::Warning("[hit_anelastic] prob.source_std_qt (" + std::to_string(cfg.source_std_qt) +
+                               ") * T_eddy (" + std::to_string(risk.t_eddy_est) +
+                               " s) is large relative to prob.qv_mean (" + std::to_string(cfg.qv_mean) +
+                               ") and may drive water vapor q_v negative (breaking total-water conservation).");
+            }
+            if (risk.theta_init_risk) {
+                amrex::Warning("[hit_anelastic] prob.theta_pert_amp (" + std::to_string(cfg.theta_pert_amp) +
+                               ") is large relative to background theta_0 (" + std::to_string(cfg.theta_0) +
+                               ") and may drive initial potential temperature non-positive.");
+            }
+            if (risk.theta_forcing_risk) {
+                amrex::Warning("[hit_anelastic] prob.source_std_theta (" + std::to_string(cfg.source_std_theta) +
+                               ") * T_eddy (" + std::to_string(risk.t_eddy_est) +
+                               " s) is large relative to background theta_0 (" + std::to_string(cfg.theta_0) +
+                               ") and may drive potential temperature non-positive.");
             }
         }
     }

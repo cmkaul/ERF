@@ -14,10 +14,13 @@
 #include <cmath>
 #include <limits>
 
+#include <AMReX_Arena.H>
 #include <AMReX_Box.H>
 #include <AMReX_FArrayBox.H>
+#include <AMReX_GpuDevice.H>
 #include <gtest/gtest.h>
 
+#include "Prob/ERF_HITAnelastic.H"
 #include "ERF_MoistPositivity.H"
 #include "ERF_SatAdj.H"
 
@@ -52,8 +55,8 @@ Real
 TEST(MoistPositivity, AnelasticSatAdjConservesTotalWaterThetaLAndMatchesAdjustSatAdjCell)
 {
     const Box bx(IntVect(0, 0, 0), IntVect(0, 0, 0));
-    FArrayBox cons_fab(bx, RhoQ2_comp + 1);
-    FArrayBox base_fab(bx, BaseState::num_comps);
+    FArrayBox cons_fab(bx, RhoQ2_comp + 1, amrex::The_Pinned_Arena());
+    FArrayBox base_fab(bx, BaseState::num_comps, amrex::The_Pinned_Arena());
     cons_fab.setVal<amrex::RunOn::Host>(Real(0.0));
     base_fab.setVal<amrex::RunOn::Host>(Real(0.0));
 
@@ -119,8 +122,8 @@ TEST(MoistPositivity, AnelasticSatAdjConservesTotalWaterThetaLAndMatchesAdjustSa
 TEST(MoistPositivity, MixedPhaseSAMUsesLiquidAndIceLatentHeats)
 {
     const Box bx(IntVect(0, 0, 0), IntVect(0, 0, 0));
-    FArrayBox cons_fab(bx, RhoQ6_comp + 1);
-    FArrayBox base_fab(bx, BaseState::num_comps);
+    FArrayBox cons_fab(bx, RhoQ6_comp + 1, amrex::The_Pinned_Arena());
+    FArrayBox base_fab(bx, BaseState::num_comps, amrex::The_Pinned_Arena());
     cons_fab.setVal<amrex::RunOn::Host>(Real(0.0));
     base_fab.setVal<amrex::RunOn::Host>(Real(0.0));
 
@@ -172,8 +175,8 @@ TEST(MoistPositivity, MixedPhaseSAMUsesLiquidAndIceLatentHeats)
 TEST(MoistPositivity, MorrisonFloorsNegativeNumberConcentrationsWithoutVaporBorrow)
 {
     const Box bx(IntVect(0, 0, 0), IntVect(0, 0, 0));
-    FArrayBox cons_fab(bx, RhoQ11_comp + 1);
-    FArrayBox base_fab(bx, BaseState::num_comps);
+    FArrayBox cons_fab(bx, RhoQ11_comp + 1, amrex::The_Pinned_Arena());
+    FArrayBox base_fab(bx, BaseState::num_comps, amrex::The_Pinned_Arena());
     cons_fab.setVal<amrex::RunOn::Host>(Real(0.0));
     base_fab.setVal<amrex::RunOn::Host>(Real(0.0));
 
@@ -210,8 +213,8 @@ TEST(MoistPositivity, MorrisonFloorsNegativeNumberConcentrationsWithoutVaporBorr
 TEST(MoistPositivity, MoistNoCondensationConservesTotalWaterWithZeroLatentHeating)
 {
     const Box bx(IntVect(0, 0, 0), IntVect(0, 0, 0));
-    FArrayBox cons_fab(bx, RhoQ2_comp + 1);
-    FArrayBox base_fab(bx, BaseState::num_comps);
+    FArrayBox cons_fab(bx, RhoQ2_comp + 1, amrex::The_Pinned_Arena());
+    FArrayBox base_fab(bx, BaseState::num_comps, amrex::The_Pinned_Arena());
     cons_fab.setVal<amrex::RunOn::Host>(Real(0.0));
     base_fab.setVal<amrex::RunOn::Host>(Real(0.0));
 
@@ -237,8 +240,8 @@ TEST(MoistPositivity, MoistNoCondensationConservesTotalWaterWithZeroLatentHeatin
 TEST(MoistPositivity, CompressibleKesslerAndVaporExhaustionStayNonNegative)
 {
     const Box bx(IntVect(0, 0, 0), IntVect(1, 0, 0));
-    FArrayBox cons_fab(bx, RhoQ3_comp + 1);
-    FArrayBox base_fab(bx, BaseState::num_comps);
+    FArrayBox cons_fab(bx, RhoQ3_comp + 1, amrex::The_Pinned_Arena());
+    FArrayBox base_fab(bx, BaseState::num_comps, amrex::The_Pinned_Arena());
     cons_fab.setVal<amrex::RunOn::Host>(Real(0.0));
     base_fab.setVal<amrex::RunOn::Host>(Real(0.0));
 
@@ -283,4 +286,40 @@ TEST(MoistPositivity, CompressibleKesslerAndVaporExhaustionStayNonNegative)
     EXPECT_EQ(cons(1, 0, 0, RhoQ2_comp), Real(0.0));
     const Real expected_rth1 = rth1_before + (L_v / Cp_d) * Real(1.0e-5) / pi1;
     EXPECT_NEAR(cons(1, 0, 0, RhoTheta_comp), expected_rth1, test_tol(expected_rth1));
+}
+
+TEST(MoistPositivity, HITAnelasticWarnsOnExcessiveScalarPerturbationOrForcing)
+{
+    erf_hit_anelastic::Config cfg;
+    cfg.active        = true;
+    cfg.is_forced_hit = true;
+    cfg.has_moisture  = true;
+    cfg.theta_0       = Real(289.8);
+    cfg.eps_target    = Real(3.2e-4);
+    cfg.qv_mean       = Real(0.0110);
+    cfg.qt_pert_amp   = Real(7.0e-5);
+    cfg.theta_pert_amp = Real(0.06);
+    cfg.source_std_qt = Real(4.5e-5);
+    cfg.source_std_theta = Real(0.04);
+
+    // Nominal L = 0.24 m chamber R1_partial_cloud parameters: zero false-positive warnings.
+    const auto safe = erf_hit_anelastic::diagnose_scalar_negativity_risks(cfg, Real(0.24), true);
+    EXPECT_FALSE(safe.qt_init_risk);
+    EXPECT_FALSE(safe.qt_forcing_risk);
+    EXPECT_FALSE(safe.theta_init_risk);
+    EXPECT_FALSE(safe.theta_forcing_risk);
+
+    // Excessive moisture forcing or perturbation flags negativity risk immediately.
+    erf_hit_anelastic::Config bad_qt = cfg;
+    bad_qt.source_std_qt = Real(1.0e-3);
+    EXPECT_TRUE(erf_hit_anelastic::diagnose_scalar_negativity_risks(bad_qt, Real(0.24), true).qt_forcing_risk);
+
+    bad_qt = cfg;
+    bad_qt.qt_pert_amp = Real(0.004);
+    EXPECT_TRUE(erf_hit_anelastic::diagnose_scalar_negativity_risks(bad_qt, Real(0.24), true).qt_init_risk);
+
+    // Excessive thermal forcing or perturbation flags non-positive theta risk.
+    erf_hit_anelastic::Config bad_th = cfg;
+    bad_th.source_std_theta = Real(15.0);
+    EXPECT_TRUE(erf_hit_anelastic::diagnose_scalar_negativity_risks(bad_th, Real(0.24), true).theta_forcing_risk);
 }
