@@ -229,10 +229,18 @@ class MoistureChecker(Checker):
         if m not in [x.lower() for x in models]:
             self.error("erf.moisture_model", "%r is not a moisture model; ERF stops" % m, "Choose from: " + ", ".join(models) + ".")
         if m == "none":
+            if self.bool_("erf.conservative_moisture_positivity", False):
+                self.error("erf.conservative_moisture_positivity",
+                           "requires an active moisture model (erf.moisture_model != None); ERF stops",
+                           "Set erf.moisture_model or remove erf.conservative_moisture_positivity.")
             for k in d.keys():
                 if k.startswith("erf.most.surf_moist") or k in ("erf.most.Cq", "erf.moisture_tight_coupling", "erf.implicit_moisture_diffusion"):
                     self.advise(k, "ignored: no moisture model is active", "Remove the key.")
             return
+        if m == "sbm" and self.bool_("erf.conservative_moisture_positivity", False):
+            self.error("erf.conservative_moisture_positivity",
+                       "cannot be used with erf.moisture_model = SBM; ERF stops",
+                       "Remove erf.conservative_moisture_positivity when using SBM.")
         variable_dz = d.has("erf.grid_stretching_ratio") or d.has("erf.terrain_z_levels") or c.fitted_terrain
         if m.startswith("sam") and variable_dz:
             self.error("erf.moisture_model", "SAM is not correct with variable dz; ERF stops", "Use Kessler or Morrison, or a uniform grid.")

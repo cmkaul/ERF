@@ -5286,6 +5286,13 @@ List of Parameters
 |                                   | the dycore; otherwise, update after the dycore has been  |                      |                  |
 |                                   | advanced at each timestep                                |                      |                  |
 +-----------------------------------+----------------------------------------------------------+----------------------+------------------+
+| **erf.conservative_moisture_**    | If true, repair negative condensed hydrometeor mass      | Boolean              | false            |
+| **positivity**                    | (qc, qr, qi, qs, qg) after each slow RK stage by         |                      |                  |
+|                                   | borrowing from water vapor (qv) with phase-matched       |                      |                  |
+|                                   | latent heating so RHO QTOTAL and moist enthalpy are      |                      |                  |
+|                                   | conserved across cloud edges; number concentrations      |                      |                  |
+|                                   | remain floored at zero. Not with None or SBM             |                      |                  |
++-----------------------------------+----------------------------------------------------------+----------------------+------------------+
 | **erf.lagged_mp_heating**         | If true, add the previous step's microphysical heating   | Boolean              | false            |
 |                                   | to the slow (rho theta) RHS, so the RK stages and        |                      |                  |
 |                                   | acoustic substeps see it, and take it back out before    |                      |                  |

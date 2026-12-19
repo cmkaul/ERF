@@ -275,6 +275,11 @@ target_sources(${erf_exe_name}
     # coarse/fine parts of a box's bottom and top faces, never on a face it shares with another
     # box of the level (grids split in z, an L-shaped level; erf-model/ERF#5653).
     ${CMAKE_CURRENT_SOURCE_DIR}/TimeIntegration/ERF_GTestCoarseFineZFaces.cpp
+    # Motivation: post-stage moisture positivity clipping at zero creates spurious total water
+    # and evaporative cooling across sharp partial-cloud fronts; borrowing negative condensed
+    # water mass deficits from vapor with phase-matched latent heat conserves RHO QTOTAL and
+    # moist enthalpy while keeping number concentrations floored at zero.
+    ${CMAKE_CURRENT_SOURCE_DIR}/TimeIntegration/ERF_GTestMoistPositivity.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Diagnostics/ERF_GTestSurfaceFluxDiagnostics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Diagnostics/ERF_GTestSeaLevelPressure.cpp
     # Motivation: a Noah-MP 2 m tile with zero weight must not reject the bundle, and a

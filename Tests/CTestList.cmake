@@ -5092,6 +5092,23 @@ add_test_conservation(Conservation_MoistDiffusion_ImplicitTerrain MoistDiffusion
 add_test_conservation(Conservation_MoistDiffusion_Explicit MoistDiffusion_ImplicitCF "RHO QTOTAL"
     OPTIONS "${_moist_cons_options} erf.alpha_C=0.4 erf.vert_implicit=false")
 add_test_conservation(Conservation_ScalarDiffusion_Flat      ScalarDiffusion_Reflux "RHO SCALAR")
+# Partial-cloud 3-D forced HIT with centered 6th-order moisture advection straddling saturation:
+# dispersive negative qc undershoots at cloud edges inject spurious water under raw zero clipping,
+# whereas erf.conservative_moisture_positivity=true borrows from vapor and conserves RHO QTOTAL.
+add_test_conservation(Conservation_MoistPartialCloud_HIT_Anelastic HITAnelasticForcing "RHO QTOTAL"
+    OPTIONS "max_step=20 erf.sum_interval=1 erf.plot_int_1=-1 erf.moisture_model=SatAdj erf.conservative_moisture_positivity=true erf.moistscal_horiz_adv_type=Centered_6th erf.moistscal_vert_adv_type=Centered_6th prob.qv_mean=0.0110058 prob.qt_pert_amp=0.0018 prob.source_std_qt=0.002")
+add_test_conservation(Conservation_MoistPartialCloud_HIT_Compressible HITAnelasticForcing "RHO QTOTAL"
+    OPTIONS "max_step=20 erf.fixed_dt=0.0005 erf.sum_interval=1 erf.plot_int_1=-1 erf.compressibility_type=FullyCompressible erf.timestepping_type=RK3_NoSubstepping erf.moisture_model=SatAdj erf.conservative_moisture_positivity=true erf.moistscal_horiz_adv_type=Centered_6th erf.moistscal_vert_adv_type=Centered_6th prob.qv_mean=0.0110058 prob.qt_pert_amp=0.0018 prob.source_std_qt=0.0")
+if(ERF_ENABLE_MPI AND NOT WIN32)
+    add_test_abort(MoistPositivity_Abort_WithoutMoisture
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_files/HITAnelasticForcing" HITAnelasticForcing.i
+        "erf.conservative_moisture_positivity requires a moisture model"
+        "erf.moisture_model=None erf.conservative_moisture_positivity=true")
+    add_test_abort(MoistPositivity_Abort_WithSBM
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_files/HITAnelasticForcing" HITAnelasticForcing.i
+        "erf.conservative_moisture_positivity cannot be used with erf.moisture_model = SBM"
+        "erf.moisture_model=SBM erf.conservative_moisture_positivity=true")
+endif()
 # A closed, fully compressible box over terrain that slopes into its slip walls, with a warm
 # bubble setting up the flow: the acoustic substeps must keep the normal momentum on the wall
 # faces at zero, or mass crosses the walls (3e-11 to 1e-10 relative in 40 steps before the fix,

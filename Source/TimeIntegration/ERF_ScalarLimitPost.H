@@ -14,7 +14,11 @@
             const bool l_limit_KE = l_tc.use_tke;
             const bool l_limit_Q  = (solverChoice.moisture_type != MoistureType::None);
             const bool l_sbm      = (solverChoice.moisture_type == MoistureType::SBM);
+            const bool l_cons_Q   = l_limit_Q && !l_sbm && solverChoice.conservative_moisture_positivity;
             const DiffChoice l_diff_choice = solverChoice.diffChoice;
+            const MoistPositivityConfig l_mp_cfg = l_cons_Q
+                ? make_moist_positivity_config(solverChoice, level, S_new[IntVars::cons].nComp())
+                : MoistPositivityConfig{};
 
             // The Dirichlet wall value of k (first cell above the wall) is pinned by
             // erf_slow_rhs_post and the implicit solve; leave it untouched here.
@@ -54,7 +58,13 @@
                         });
                     }
 
-                    if (l_limit_Q) {
+                    if (l_cons_Q) {
+                        const Array4<const Real> base_arr = base_state[level].const_array(mfi);
+                        ParallelFor(tbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+                        {
+                            repair_cell_moist_positivity(i, j, k, cons, base_arr, l_mp_cfg, l_diff_choice, l_nq);
+                        });
+                    } else if (l_limit_Q) {
                         ParallelFor(tbx, l_nq, [=,zero_d=zero] AMREX_GPU_DEVICE (int i, int j, int k, int nn) noexcept
                         {
                             const int n = RhoQ1_comp + nn;

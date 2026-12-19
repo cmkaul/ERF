@@ -982,6 +982,16 @@ struct SolverChoice {
                          "it cannot be used with erf.moisture_tight_coupling = true");
         }
 
+        pp.queryAdd("conservative_moisture_positivity", conservative_moisture_positivity);
+        if (conservative_moisture_positivity && moisture_type == MoistureType::None) {
+            amrex::Error("erf.conservative_moisture_positivity requires a moisture model "
+                         "(erf.moisture_model != None)");
+        }
+        if (conservative_moisture_positivity && moisture_type == MoistureType::SBM) {
+            amrex::Error("erf.conservative_moisture_positivity cannot be used with "
+                         "erf.moisture_model = SBM (SBM owns condensed liquid positivity internally)");
+        }
+
         // Which expression (1,2/3 or 4) to use for buoyancy
         int default_buoyancy_type = buoyancy_type[0];
         read_int_string(max_level, "buoyancy_type", buoyancy_type, default_buoyancy_type);
@@ -3892,6 +3902,7 @@ struct SolverChoice {
 
     bool moisture_tight_coupling {false};
     bool lagged_mp_heating {false};
+    bool conservative_moisture_positivity {false};
 
     std::string windfarm_loc_table, windfarm_spec_table, windfarm_spec_table_extra;
     std::string windfarm_blade_table, windfarm_airfoil_tables;
@@ -4248,6 +4259,9 @@ struct SolverChoice {
  * @var SolverChoice::lagged_mp_heating
  * @brief Whether the last step's microphysical heating is applied through the RK stages and
  *        acoustic substeps and removed again before the microphysics (WRF's h_diabatic).
+ * @var SolverChoice::conservative_moisture_positivity
+ * @brief Whether post-stage moisture positivity repair borrows negative condensed-water mass
+ *        deficits from water vapor with phase-matched latent heating rather than clipping at zero.
  * @var SolverChoice::windfarm_loc_table
  * @brief Wind-farm location table path.
  * @var SolverChoice::windfarm_spec_table
