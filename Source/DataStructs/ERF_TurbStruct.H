@@ -41,17 +41,7 @@ AMREX_ENUM(StratType, theta, thetav, thetal);
 /**
  * @brief Smagorinsky stability and turbulent Prandtl formulation (erf.smag_buoyancy_form).
  */
-AMREX_ENUM(SmagBuoyancyForm, erf_mason_hybrid, lilly_1962, bdm94_sharp, bdm94_long_tail);
-
-/**
- * @brief Moist Brunt-Vaisala frequency formulation for Smagorinsky (erf.smag_moist_n2_type).
- */
-AMREX_ENUM(SmagMoistN2Type, legacy_thetal, durran_klemp_moist);
-
-/**
- * @brief Strain-rate invariant denominator in Smagorinsky Ri (erf.smag_ri_shear_type).
- */
-AMREX_ENUM(SmagRiShearType, vertical_only, full_3d);
+AMREX_ENUM(SmagBuoyancyForm, bdm94_sharp, lilly_1962, bdm94_long_tail);
 
 /**
  * @brief Subgrid dissipation rate diagnostic form for Smagorinsky (erf.smag_diss_type).
@@ -516,6 +506,7 @@ public:
     // LES constants...
     query_one_or_per_level(pp, "Cs", Cs, lev, max_level);
 
+    const bool pr_t_explicit = (pp.countval("Pr_t") > 0);
     query_one_or_per_level(pp, "Pr_t", Pr_t, lev, max_level);
     query_one_or_per_level(pp, "Sc_t", Sc_t, lev, max_level);
     if (!(Pr_t > zero) || !std::isfinite(Pr_t)) {
@@ -704,11 +695,18 @@ public:
       amrex::Error("erf.Ri_crit must be finite and > 0 when erf.use_Ri_correction is enabled");
     }
 
+    if (pp.contains("smag_moist_n2_type")) {
+      amrex::Abort("erf.smag_moist_n2_type has been removed: 3-D Smagorinsky now always "
+                   "uses the Durran-Klemp (1982) moist Brunt-Vaisala frequency in saturated "
+                   "cells (and theta_v / dry theta in unsaturated cells).");
+    }
+    if (pp.contains("smag_ri_shear_type")) {
+      amrex::Abort("erf.smag_ri_shear_type has been removed: 3-D Smagorinsky now always "
+                   "uses the full 3-D strain-rate invariant 2*S_mn*S_mn in Ri.");
+    }
+
     query_one_or_per_level_enum_case_insensitive(pp, "smag_buoyancy_form", smag_buoyancy_form, lev, max_level);
-    query_one_or_per_level_enum_case_insensitive(pp, "smag_moist_n2_type", smag_moist_n2_type, lev, max_level);
-    query_one_or_per_level_enum_case_insensitive(pp, "smag_ri_shear_type", smag_ri_shear_type, lev, max_level);
     query_one_or_per_level_enum_case_insensitive(pp, "smag_diss_type", smag_diss_type, lev, max_level);
-    smag_convective_enhancement = (smag_buoyancy_form != SmagBuoyancyForm::erf_mason_hybrid);
     const bool conv_enh_explicit = (pp.countval("smag_convective_enhancement") > 0);
     query_one_or_per_level(pp, "smag_convective_enhancement", smag_convective_enhancement, lev, max_level);
     const bool cons_diff_explicit = (pp.countval("smag_consistent_scalar_diffusivities") > 0);
@@ -717,32 +715,28 @@ public:
 
     const bool smag3d = (les_type == LESType::Smagorinsky && !smag2d);
     smag_buoyancy_options_requested =
-        (smag_buoyancy_form != SmagBuoyancyForm::erf_mason_hybrid) ||
-        (smag_moist_n2_type != SmagMoistN2Type::legacy_thetal) ||
-        (smag_ri_shear_type != SmagRiShearType::vertical_only) ||
-        (smag_diss_type     != SmagDissType::cascade) ||
+        (smag_buoyancy_form != SmagBuoyancyForm::bdm94_sharp) ||
+        (smag_diss_type     != SmagDissType::tke_budget) ||
         (conv_enh_explicit  && smag_convective_enhancement) ||
         (cons_diff_explicit && !smag_consistent_scalar_diffusivities);
     if (!smag3d) {
-      if (pp.countval("smag_buoyancy_form") == 1)  { smag_buoyancy_form = SmagBuoyancyForm::erf_mason_hybrid; }
-      if (pp.countval("smag_moist_n2_type") == 1)  { smag_moist_n2_type = SmagMoistN2Type::legacy_thetal; }
-      if (pp.countval("smag_ri_shear_type") == 1)  { smag_ri_shear_type = SmagRiShearType::vertical_only; }
-      if (pp.countval("smag_diss_type") == 1)      { smag_diss_type     = SmagDissType::cascade; }
+      if (pp.countval("smag_buoyancy_form") == 1)  { smag_buoyancy_form = SmagBuoyancyForm::bdm94_sharp; }
+      if (pp.countval("smag_diss_type") == 1)      { smag_diss_type     = SmagDissType::tke_budget; }
       if (pp.countval("smag_convective_enhancement") <= 1) { smag_convective_enhancement = false; }
       if (pp.countval("smag_consistent_scalar_diffusivities") == 1) { smag_consistent_scalar_diffusivities = true; }
       const bool nondefault_left =
-          (smag_buoyancy_form != SmagBuoyancyForm::erf_mason_hybrid) ||
-          (smag_moist_n2_type != SmagMoistN2Type::legacy_thetal) ||
-          (smag_ri_shear_type != SmagRiShearType::vertical_only) ||
-          (smag_diss_type     != SmagDissType::cascade) ||
+          (smag_buoyancy_form != SmagBuoyancyForm::bdm94_sharp) ||
+          (smag_diss_type     != SmagDissType::tke_budget) ||
           smag_convective_enhancement ||
           !smag_consistent_scalar_diffusivities;
       if (nondefault_left) {
-        amrex::Error("erf.smag_buoyancy_form, erf.smag_moist_n2_type, erf.smag_ri_shear_type, "
-                     "erf.smag_diss_type, erf.smag_convective_enhancement, and "
-                     "erf.smag_consistent_scalar_diffusivities apply only to 3D "
+        amrex::Error("erf.smag_buoyancy_form, erf.smag_diss_type, erf.smag_convective_enhancement, "
+                     "and erf.smag_consistent_scalar_diffusivities apply only to 3D "
                      "erf.les_type = Smagorinsky (level " + std::to_string(lev) + ")");
       }
+    } else if (!pr_t_explicit) {
+      Pr_t = (smag_buoyancy_form == SmagBuoyancyForm::lilly_1962) ? (one / three) : amrex::Real(0.7);
+      Pr_t_inv = one / Pr_t;
     }
 
     // Set common flags
@@ -832,21 +826,17 @@ public:
       } else {
         amrex::Print() << "    Using Smagorinsky LES model at level " << lev << std::endl;
       }
-      if (use_Ri_correction) {
+      if (use_Ri_correction && !smag2d) {
         amrex::Print() << "    Smagorinsky uses Richardson number correction with Ri_crit = "
                        << Ri_crit << std::endl;
-        if (!smag2d) {
-          amrex::Print() << "    smag_buoyancy_form      : "
-                         << amrex::getEnumNameString(smag_buoyancy_form) << std::endl;
-          amrex::Print() << "    smag_moist_n2_type      : "
-                         << amrex::getEnumNameString(smag_moist_n2_type) << std::endl;
-          amrex::Print() << "    smag_ri_shear_type      : "
-                         << amrex::getEnumNameString(smag_ri_shear_type) << std::endl;
-          amrex::Print() << "    smag_diss_type          : "
-                         << amrex::getEnumNameString(smag_diss_type) << std::endl;
-          amrex::Print() << "    smag_convective_enh     : "
-                         << smag_convective_enhancement << std::endl;
-        }
+        amrex::Print() << "    smag_buoyancy_form      : "
+                       << amrex::getEnumNameString(smag_buoyancy_form) << std::endl;
+        amrex::Print() << "    smag_diss_type          : "
+                       << amrex::getEnumNameString(smag_diss_type) << std::endl;
+        amrex::Print() << "    smag_convective_enh     : "
+                       << smag_convective_enhancement << std::endl;
+        amrex::Print() << "    smag_consistent_scalars : "
+                       << smag_consistent_scalar_diffusivities << std::endl;
       }
       if (smag2d) {
         amrex::Print() << "    WRF slope limiter       : " << smag2d_slope_limiter << std::endl;
@@ -1106,10 +1096,8 @@ public:
 
   bool use_Ri_correction = true;
   amrex::Real Ri_crit = fourth;
-  SmagBuoyancyForm smag_buoyancy_form = SmagBuoyancyForm::erf_mason_hybrid;
-  SmagMoistN2Type  smag_moist_n2_type = SmagMoistN2Type::legacy_thetal;
-  SmagRiShearType  smag_ri_shear_type = SmagRiShearType::vertical_only;
-  SmagDissType     smag_diss_type     = SmagDissType::cascade;
+  SmagBuoyancyForm smag_buoyancy_form = SmagBuoyancyForm::bdm94_sharp;
+  SmagDissType     smag_diss_type     = SmagDissType::tke_budget;
   bool smag_convective_enhancement    = false;
   bool smag_consistent_scalar_diffusivities = true;
   bool smag_buoyancy_options_requested = false;

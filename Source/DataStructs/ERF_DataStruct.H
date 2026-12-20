@@ -2129,9 +2129,8 @@ struct SolverChoice {
                                   (turbChoice[lev].les_type == LESType::Smagorinsky && !turbChoice[lev].smag2d);
         }
         if (smag_buoy_requested && !smag3d_somewhere) {
-            amrex::Error("erf.smag_buoyancy_form, erf.smag_moist_n2_type, erf.smag_ri_shear_type, "
-                         "erf.smag_diss_type, erf.smag_convective_enhancement, and "
-                         "erf.smag_consistent_scalar_diffusivities apply only to 3D "
+            amrex::Error("erf.smag_buoyancy_form, erf.smag_diss_type, erf.smag_convective_enhancement, "
+                         "and erf.smag_consistent_scalar_diffusivities apply only to 3D "
                          "erf.les_type = Smagorinsky, which no level uses");
         }
         for (int lev = 0; lev <= max_level; lev++) {

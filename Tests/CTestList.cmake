@@ -8165,7 +8165,13 @@ add_test_abort(SmagBuoy_Abort_NonPositivePrt ${_smag2d_dir} Smag2D_Ridge.i
                "erf.les_type=Smagorinsky erf.Cs=0.17 erf.pbl_type=None erf.Pr_t=0.0")
 add_test_abort(SmagBuoy_Abort_WithoutSmag3D ${_smag2d_dir} Smag2D_Ridge.i
                "apply only to 3D erf.les_type = Smagorinsky"
-               "erf.les_type=Deardorff erf.pbl_type=None erf.smag_moist_n2_type=durran_klemp_moist")
+               "erf.les_type=Deardorff erf.pbl_type=None erf.smag_buoyancy_form=lilly_1962")
+add_test_abort(SmagBuoy_Abort_RetiredMoistN2 ${_smag2d_dir} Smag2D_Ridge.i
+               "erf.smag_moist_n2_type has been removed"
+               "erf.les_type=Smagorinsky erf.Cs=0.17 erf.pbl_type=None erf.smag_moist_n2_type=durran_klemp_moist")
+add_test_abort(SmagBuoy_Abort_RetiredRiShear ${_smag2d_dir} Smag2D_Ridge.i
+               "erf.smag_ri_shear_type has been removed"
+               "erf.les_type=Smagorinsky erf.Cs=0.17 erf.pbl_type=None erf.smag_ri_shear_type=full_3d")
 add_test_abort(Smag2D_Abort_SlopeWithoutTerrain ${_smag2d_dir} Smag2D_Ridge.i
                "erf.smag2d_slope_limiter requires erf.terrain_type"
                "erf.terrain_type=None erf.grid_stretching_ratio=0 prob.custom_terrain_type=None erf.smag2d_slope_limiter=true")

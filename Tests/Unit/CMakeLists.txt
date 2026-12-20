@@ -261,10 +261,11 @@ target_sources(${erf_exe_name}
     # documented formulas, with the vertical part dropped only where every implicit stage is
     # shown to stay bounded.
     ${CMAKE_CURRENT_SOURCE_DIR}/Diffusion/ERF_GTestSmag2DLimiters.cpp
-    # Motivation: 4-axis Smagorinsky buoyancy and dissipation variants (Durran-Klemp 1982 moist
-    # N_m^2, 3-D vs. vertical-only Ri shear, Lilly 1962 vs. Brown-Derbyshire-Mason 1994 variable
-    # Pr_t(Ri), and cascade vs. tke_budget Diss) must match turblab v0.4.0 conformance fixtures
-    # and preserve stability-dependent Theta_v/Q_v across the trailing scalar-diffusivity loop.
+    # Motivation: 3-D Smagorinsky buoyancy and dissipation closures (Durran-Klemp 1982 moist
+    # N_m^2, full 3-D Ri strain invariant, Brown-Derbyshire-Mason 1994 sharp/long-tail variable
+    # Pr_t(Ri) vs. Lilly 1962, and tke_budget vs. cascade Diss) must match turblab v0.4.0
+    # conformance fixtures, enforce conditional Pr_t defaults, and preserve stability-dependent
+    # Theta_v/Q_v across the trailing scalar-diffusivity loop.
     ${CMAKE_CURRENT_SOURCE_DIR}/Diffusion/ERF_GTestSmagorinskyBuoyancy.cpp
     # Motivation: a fixed dt above the CFL limit erf.cfl must be lowered to the Courant number
     # min(erf.cfl, 0.8), and a fixed dt within the limit kept (erf-model/ERF#5238).

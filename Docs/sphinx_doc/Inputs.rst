@@ -2656,7 +2656,9 @@ List of Parameters
 |                                        | stable stratficiation; constant if > 0, otherwise the    |                    |                  |
 |                                        | instantaneous local value is used                        |                    |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.Pr_t**                           | Turbulent Prandtl Number                                 | Real               | 1/3              |
+| **erf.Pr_t**                           | Turbulent Prandtl Number (neutral Pr_t0 for BDM94)       | Real               | 0.7 (3-D Smag    |
+|                                        |                                                          |                    | BDM94), 1/3      |
+|                                        |                                                          |                    | (Lilly & others) |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.Sc_t**                           | Turbulent Schmidt Number                                 | Real               | 1.0              |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
@@ -2680,22 +2682,16 @@ List of Parameters
 | **erf.Ri_crit**                        | critical Richardson number used by that correction       | Real > 0           | 0.25             |
 |                                        | (per-level)                                              |                    |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.smag_buoyancy_form**             | stability and turbulent Prandtl formulation for 3-D      | erf_mason_hybrid,  | erf_mason_hybrid |
-|                                        | Smagorinsky (per-level): constant-Pr_t Ri_crit cutoff,   | lilly_1962,        |                  |
-|                                        | Lilly (1962) Ri_c = Pr_t, or Brown-Derbyshire-Mason      | bdm94_sharp,       |                  |
-|                                        | (1994) variable-Pr_t(Ri) sharp or long-tail forms        | bdm94_long_tail    |                  |
+| **erf.smag_buoyancy_form**             | stability and turbulent Prandtl formulation for 3-D      | bdm94_sharp,       | bdm94_sharp      |
+|                                        | Smagorinsky (per-level): Brown-Derbyshire-Mason (1994)   | lilly_1962,        |                  |
+|                                        | variable-Pr_t(Ri) sharp or long-tail forms, or           | bdm94_long_tail    |                  |
+|                                        | Lilly (1962) constant-Pr_t (Ri_c = Pr_t)                 |                    |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.smag_moist_n2_type**             | moist Brunt-Vaisala N^2 formulation in saturated cells   | legacy_thetal,     | legacy_thetal    |
-|                                        | (qc > 1e-8 kg/kg) for 3-D Smagorinsky (per-level)        | durran_klemp_moist |                  |
+| **erf.smag_diss_type**                 | subgrid TKE dissipation diagnostic ("diss") for          | cascade,           | tke_budget       |
+|                                        | Smagorinsky (per-level): TKE budget or inertial cascade  | tke_budget         |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.smag_ri_shear_type**             | strain-rate invariant denominator in Smagorinsky Ri      | vertical_only,     | vertical_only    |
-|                                        | (per-level): horizontal-wind vertical shear or 3-D |S|^2 | full_3d            |                  |
-+----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.smag_diss_type**                 | subgrid TKE dissipation diagnostic ("diss") for          | cascade,           | cascade          |
-|                                        | Smagorinsky (per-level): inertial cascade or TKE budget  | tke_budget         |                  |
-+----------------------------------------+----------------------------------------------------------+--------------------+------------------+
-| **erf.smag_convective_enhancement**    | allow convective buoyancy enhancement (phi_m > 1) when   | Boolean            | false (hybrid),  |
-|                                        | N^2 < 0 in 3-D Smagorinsky (per-level)                   |                    | true (lilly/bdm) |
+| **erf.smag_convective_enhancement**    | allow convective buoyancy enhancement (phi_m > 1) when   | Boolean            | false            |
+|                                        | N^2 < 0 in 3-D Smagorinsky (per-level)                   |                    |                  |
 +----------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.smag_consistent_scalar_**        | set moisture and scalar eddy diffusivities equal to the  | Boolean            | true             |
 | **diffusivities**                      | stability-dependent heat diffusivity under BDM94 forms   |                    |                  |

@@ -122,47 +122,38 @@ Richardson-Number Correction
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The standard Smagorinsky model mixes at the same rate whatever the stratification. In stably stratified regions, where buoyancy
-suppresses turbulence, this mixes too much. ERF therefore multiplies the Smagorinsky viscosity by a stability factor that depends on
-the local gradient Richardson number:
+suppresses turbulence, this mixes too much. For 3-D Smagorinsky (``erf.les_type = Smagorinsky``), ERF multiplies the eddy
+viscosity and scalar diffusivity by stability functions :math:`\phi_m(Ri)` and :math:`\phi_h(Ri)` that depend on the local
+gradient Richardson number:
 
 .. math::
-   \mu_{t} = (C_s \Delta)^2 (\sqrt{2 \tilde{S} \tilde{S}}) \, \overline{\rho} \, f(Ri),
+   \mu_{t} = (C_s \Delta)^2 |S| \, \overline{\rho} \, \phi_m(Ri),
    \qquad
-   f(Ri) = \begin{cases}
-   1 & Ri \leq 0 \\
-   \sqrt{1 - Ri/Ri_{crit}} & 0 < Ri < Ri_{crit} \\
-   0 & Ri \geq Ri_{crit}
-   \end{cases}
+   \alpha_{t} = (C_s \Delta)^2 |S| \, \overline{\rho} \, \phi_h(Ri),
+   \qquad
+   |S| = \sqrt{2 \tilde{S}_{mn} \tilde{S}_{mn}},
 
-so neutral and unstable cells recover the standard model, and mixing switches off at the critical Richardson number
-:math:`Ri_{crit}`. The scalar diffusivities follow from :math:`\mu_t` through :math:`Pr_t` and :math:`Sc_t`, so they are damped
-by the same factor. With ``erf.mix_isotropic = true`` (the default) the factor multiplies both the horizontal and the vertical
-viscosity. With an anisotropic mixing length it multiplies only the vertical viscosity.
-
-The Richardson number is
+where the Richardson number uses the full 3-D contracted strain-rate invariant:
 
 .. math::
-   Ri = \frac{N^2}{\max\left(S^2_{vert},\, 10^{-10}\right)},
-   \qquad
-   S^2_{vert} = \left(\frac{\partial u}{\partial z}\right)^2 + \left(\frac{\partial v}{\partial z}\right)^2,
+   Ri = \frac{N^2}{\max\left(2 \tilde{S}_{mn}\tilde{S}_{mn},\, 10^{-10}\right)}.
 
-with both derivatives taken as centered differences at the cell center. The Brunt-Väisälä frequency uses the potential
-temperature appropriate to the cell:
+With ``erf.mix_isotropic = true`` (the default) the stability factor multiplies both the horizontal and the vertical
+diffusivities; with an anisotropic mixing length it multiplies only the vertical diffusivities.
+
+In unsaturated cells (:math:`q_c \le 10^{-8}\ \text{kg/kg}`), the Brunt-Väisälä frequency uses virtual potential temperature
+:math:`\theta_v` (or dry :math:`\theta` in dry runs):
 
 .. math::
    N^2 = \frac{g}{\theta_*} \frac{\partial \theta_*}{\partial z},
    \qquad
    \theta_* = \begin{cases}
-   \theta_l & \text{saturated cells, } q_c > 10^{-8}\ \text{kg/kg} \\
-   \theta_v & \text{other cells, when water vapor is present} \\
+   \theta_v & \text{unsaturated cells when water vapor is present} \\
    \theta & \text{dry runs}
    \end{cases}
 
-The liquid-ice water potential temperature :math:`\theta_l` and the virtual potential temperature :math:`\theta_v` are defined in
-:ref:`MoistPotentialTemperatures`. Note that under the default ``legacy_thetal`` option, conditionally unstable cumulus clouds
-where :math:`\partial\theta_l/\partial z > 0` and :math:`\partial q_t/\partial z < 0` diagnose :math:`N^2 > 0` even when saturated
-ascent is buoyant. Setting ``erf.smag_moist_n2_type = durran_klemp_moist`` switches saturated cells (:math:`q_c > 10^{-8}\ \text{kg/kg}`)
-to the Durran and Klemp (1982) / Mason (1989) moist Brunt-Väisälä frequency:
+In saturated cells (:math:`q_c > 10^{-8}\ \text{kg/kg}`), ERF uses the Durran and Klemp (1982) / Mason (1989) moist
+Brunt-Väisälä frequency:
 
 .. math::
    N_m^2 = g \left( A_m \frac{1}{\theta_l}\frac{\partial \theta_l}{\partial z} + B_m \frac{\partial q_w}{\partial z} - \frac{\partial q_p}{\partial z} \right),
@@ -171,44 +162,46 @@ to the Durran and Klemp (1982) / Mason (1989) moist Brunt-Väisälä frequency:
    \qquad
    B_m = A_m \frac{L_v}{c_{pd} T} - 1,
 
-where :math:`q_w = q_v + q_c + q_i` is non-precipitating total cloud water and :math:`q_p = q_r + q_s + q_g` is precipitating condensate.
+where :math:`\theta_l` is the liquid-ice water potential temperature (:ref:`MoistPotentialTemperatures`),
+:math:`q_w = q_v + q_c + q_i` is non-precipitating total cloud water, and :math:`q_p = q_r + q_s + q_g` is precipitating condensate.
 
-Similarly, ``erf.smag_ri_shear_type = full_3d`` replaces :math:`S^2_{vert}` in the denominator of :math:`Ri` with the full 3-D
-contracted strain rate :math:`2 \tilde{S}_{mn}\tilde{S}_{mn}`, avoiding artificial shutoff in 3-D overturning plumes where horizontal
-wind shear vanishes.
+Three stability and turbulent Prandtl formulations are selectable via ``erf.smag_buoyancy_form``:
 
-Four stability and turbulent Prandtl formulations are selectable via ``erf.smag_buoyancy_form``:
+- ``bdm94_sharp`` (default): Brown, Derbyshire, and Mason (1994) stability-dependent :math:`Pr_t(Ri) = \phi_m/\phi_h` with sharp
+  cutoff at :math:`Ri_{crit}` (:math:`\phi_m = (1 - Ri/Ri_{crit})^2`,
+  :math:`\phi_h = Pr_{t,0}^{-1}(1 - Ri/Ri_{crit})^2(1 - c_h Ri)` with
+  :math:`c_h = \max(0, (1 - Pr_{t,0})/Ri_{crit})`, defaulting to :math:`Pr_{t,0} = 0.7` when ``erf.Pr_t`` is unset).
+- ``bdm94_long_tail``: non-cutoff inverse-power stable branch :math:`\phi_m = (1 + 4 Ri)^{-2}`,
+  :math:`\phi_h = Pr_{t,0}^{-1}(1 + 4 Ri)^{-3}` (defaulting to :math:`Pr_{t,0} = 0.7` when ``erf.Pr_t`` is unset).
+- ``lilly_1962``: Lilly (1962) local equilibrium (:math:`Ri_c = Pr_t`,
+  :math:`|S|\phi_m = \sqrt{\max(0, |S|^2 - N^2/Pr_t)}`, constant :math:`Pr_t` defaulting to :math:`1/3` when ``erf.Pr_t`` is unset).
 
-- ``erf_mason_hybrid`` (default): constant :math:`Pr_t` with cutoff at :math:`Ri_{crit}` and :math:`f(Ri) = 1` for :math:`Ri \le 0`
-  (unless ``erf.smag_convective_enhancement = true``).
-- ``lilly_1962``: pure Lilly (1962) local equilibrium (:math:`Ri_c = Pr_t`, :math:`|S|\phi_m = \sqrt{\max(0, |S|^2 - N^2/Pr_t)}`).
-- ``bdm94_sharp``: Brown, Derbyshire, and Mason (1994) stability-dependent :math:`Pr_t(Ri) = \phi_m/\phi_h` with sharp cutoff at
-  :math:`Ri_{crit}` (:math:`\phi_m = (1 - Ri/Ri_{crit})^2`, :math:`\phi_h = Pr_{t,0}^{-1}(1 - Ri/Ri_{crit})^2(1 - c_h Ri)` with
-  :math:`c_h = \max(0, (1 - Pr_{t,0})/Ri_{crit})`, and convective enhancement :math:`\sqrt{|S|^2 - 16 N^2}`, :math:`Pr_{t,0}^{-1}\sqrt{|S|^2 - 40 N^2}` for :math:`N^2 < 0`).
-- ``bdm94_long_tail``: non-cutoff inverse-power stable branch :math:`\phi_m = (1 + 4 Ri)^{-2}`, :math:`\phi_h = Pr_{t,0}^{-1}(1 + 4 Ri)^{-3}`.
+For unstable stratification (:math:`N^2 < 0`), ``erf.smag_convective_enhancement`` defaults to ``false`` (:math:`\phi_m = 1`,
+:math:`\phi_h = Pr_{t,0}^{-1}`). Setting ``erf.smag_convective_enhancement = true`` enables convective buoyancy enhancement
+(:math:`\sqrt{|S|^2 - 16 N^2}` and :math:`Pr_{t,0}^{-1}\sqrt{|S|^2 - 40 N^2}` for ``bdm94_*``; :math:`\sqrt{|S|^2 - N^2/Pr_t}`
+for ``lilly_1962``).
 
 Subgrid TKE dissipation ``"diss"`` (:math:`\overline{\rho}\varepsilon`) is populated for Smagorinsky using either
-``erf.smag_diss_type = cascade`` (:math:`\varepsilon = K_{m,v}^3 / (C_s \Delta)^4`, default) or ``tke_budget``
-(:math:`\varepsilon = \max(0, K_{m,v}|S|^2 - K_{h,v} N^2)`).
+``erf.smag_diss_type = tke_budget`` (:math:`\varepsilon = \max(0, K_{m,v}|S|^2 - K_{h,v} N^2)`, default) or ``cascade``
+(:math:`\varepsilon = K_{m,v}^3 / (C_s \Delta)^4`).
 
-Next to an embedded boundary, the vertical derivatives use one-sided differences where a neighbor cell is covered. If no
-usable shear stencil exists, the factor is left at 1.
+Next to an embedded boundary, vertical derivatives use one-sided differences where a neighbor cell is covered. If both vertical
+neighbors are covered, the stability factor is left at 1.
 
 **Implementation Control**
 
 .. code-block:: none
 
-    erf.use_Ri_correction          = true                # Apply the Richardson-number correction (default)
-    erf.Ri_crit                    = 0.25                # Critical Richardson number (default)
-    erf.smag_buoyancy_form         = erf_mason_hybrid    # erf_mason_hybrid | lilly_1962 | bdm94_sharp | bdm94_long_tail
-    erf.smag_moist_n2_type         = legacy_thetal       # legacy_thetal | durran_klemp_moist
-    erf.smag_ri_shear_type         = vertical_only       # vertical_only | full_3d
-    erf.smag_diss_type             = cascade             # cascade | tke_budget
-    erf.smag_convective_enhancement = false              # Default false for hybrid; true for lilly_1962 / bdm94_*
-    erf.smag_consistent_scalar_diffusivities = true      # Match Q_h/v and Scalar_h/v to Theta_h/v under bdm94_*
+    erf.use_Ri_correction                    = true         # Apply the Richardson-number correction (default)
+    erf.Ri_crit                              = 0.25         # Critical Richardson number (default)
+    erf.smag_buoyancy_form                   = bdm94_sharp  # bdm94_sharp | lilly_1962 | bdm94_long_tail
+    erf.smag_diss_type                       = tke_budget   # tke_budget | cascade
+    erf.smag_convective_enhancement          = false        # Allow phi_m > 1 when N^2 < 0 (default false)
+    erf.smag_consistent_scalar_diffusivities = true         # Match Q_h/v and Scalar_h/v to Theta_h/v under bdm94_*
+    # erf.Pr_t defaults to 0.7 for bdm94_sharp / bdm94_long_tail and 1/3 for lilly_1962 (overrideable)
 
-Both inputs can be set per level. When the correction is disabled, :math:`f = 1` and the model is the standard Smagorinsky
-formulation.
+All of these inputs can be set per level. When ``erf.use_Ri_correction = false``, :math:`\phi_m = 1` and the model reduces to the
+neutral Smagorinsky formulation.
 
 Deardorff Model
 ~~~~~~~~~~~~~~~
